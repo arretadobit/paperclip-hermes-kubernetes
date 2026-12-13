@@ -1,0 +1,47 @@
+{
+  "name": "@arretadobit/paperclip-hermes-kubernetes",
+  "version": "0.4.1",
+  "description": "Run Hermes Agent (Nous Research) in Kubernetes, one persistent pod per Paperclip agent: adapter + lifecycle plugin.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://arretadobit.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arretadobit/paperclip-hermes-kubernetes.git"
+  },
+  "bugs": {
+    "url": "https://github.com/arretadobit/paperclip-hermes-kubernetes/issues"
+  },
+  "keywords": [
+    "paperclip",
+    "paperclip-plugin",
+    "hermes-agent",
+    "kubernetes",
+    "k3s"
+  ],
+  "exports": {
+    ".": "./index.js"
+  },
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js",
+    "worker": "./dist/worker.js"
+  },
+  "files": [
+    "index.js",
+    "k8s.js",
+    "dist/",
+    "k8s/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@paperclipai/hermes-paperclip-adapter": "^2026.1207.0",
+    "@paperclipai/plugin-sdk": "^2026.1207.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
