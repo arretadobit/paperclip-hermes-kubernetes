@@ -137,6 +137,29 @@ so a wrong "fact" in memory gets noticed and fixed.
 
 Pods created by an older version get the working directory on their next run (one rollout, about 1 min).
 
+### Internet access (egress)
+
+Each agent has an **Internet access** setting in Harness/Runtime:
+
+| Mode | What the pod can reach |
+|---|---|
+| Open (default) | any public HTTPS host, plus DNS (previous behavior) |
+| Allowlist | Anthropic, Paperclip and the hosts listed in **Allowed hosts** |
+| Blocked | Anthropic and Paperclip only |
+
+In the restricted modes the agent pod has no route to the internet and no DNS. It reaches only its own egress proxy
+(a small StatefulSet `<agent>-egress` running on the same Hermes image) and the Paperclip API. The proxy accepts HTTPS
+`CONNECT` to listed hosts and ports only; it does not decrypt traffic. Plain HTTP is refused. Every attempt is logged,
+and the **Rede** section of the Hermes tab shows the blocked ones. Unexpected hosts there can mean a document or page
+tried to steer the agent.
+
+Allowed hosts, one per line: `sheets.googleapis.com`, `*.example.com` (subdomains), `192.168.1.50:8080`, `10.0.0.0/24`.
+The default port is 443. List changes apply immediately. Changing the mode restarts the pod, so a save during a run waits
+for the next run.
+
+Saving the agent in the dashboard also writes SOUL.md and HERMES.md to the running pod right away. You don't have to
+wait for the next run.
+
 ### The "Hermes" tab and history
 
 The plugin adds a **Hermes** tab to the agent page. It reads the pod live, so it shows what Hermes knows now,
@@ -161,6 +184,7 @@ the plugin settings. Turn it on for agents whose memory matters.
 - `index.js`: adapter.
 - `dist/manifest.js`, `dist/worker.js`: lifecycle plugin and the data behind the Hermes tab.
 - `dist/ui/index.js`: the Hermes tab (plain ESM, no build step).
+- `egress.js`, `egress-proxy.py`: per-agent egress proxy and network policies.
 - `pod-files.js`: reads the pod's Hermes files, skills and history; writes the history.
 - `k8s.js`: shared Kubernetes code (manifests, kubectl wrapper).
 - `k8s/base.yaml`: namespace, ServiceAccount, Role/RoleBinding, ConfigMap.

@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { agentPolicy, proxyEnv, effectiveRules, ensureProxy, removeProxy, pushAllow, proxyName } from "./egress.js";
 
 export const NAMESPACE = process.env.PAPERCLIP_HERMES_K8S_NAMESPACE || "hermes-kubernetes";
 export const KUBECONFIG = process.env.PAPERCLIP_HERMES_K8S_KUBECONFIG || join(homedir(), ".paperclip", "hermes-kubernetes", "kubeconfig");
@@ -36,7 +37,7 @@ export async function paperclipUrl() {
   return { url: raw, host: u.hostname, port: Number(u.port || (u.protocol === "https:" ? 443 : 80)) };
 }
 
-const PRIVATE_V4 = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8"];
+export const PRIVATE_V4 = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "127.0.0.0/8"];
 
 export function str(v) { return typeof v === "string" ? v.trim() : ""; }
 
@@ -65,7 +66,7 @@ export function resourceName(agentId) {
 }
 export function agentSelector(agentId) { return `paperclip.ing/agent-id=${agentId}`; }
 
-function labelsFor(agentId, companyId) {
+export function labelsFor(agentId, companyId) {
   return {
     "app.kubernetes.io/name": "hermes",
     "app.kubernetes.io/managed-by": "hermes-kubernetes",
@@ -86,9 +87,11 @@ const START = [
   "exec /opt/hermes/docker/main-wrapper.sh gateway run",
 ].join(" && ");
 
-function manifests({ name, agentId, companyId, apiServerKey, anthropicKey, model, replicas, pc }) {
+export function selectorFor(agentId) { return { "app.kubernetes.io/name": "hermes", "paperclip.ing/agent-id": String(agentId) }; }
+
+function manifests({ name, agentId, companyId, apiServerKey, anthropicKey, model, replicas, pc, mode, proxyIp }) {
   const labels = labelsFor(agentId, companyId);
-  const selector = { "app.kubernetes.io/name": "hermes", "paperclip.ing/agent-id": String(agentId) };
+  const selector = selectorFor(agentId);
   const checksum = createHash("sha256").update(`${anthropicKey}\n${apiServerKey}`).digest("hex").slice(0, 16);
   return { apiVersion: "v1", kind: "List", items: [
     { apiVersion: "v1", kind: "Secret", metadata: { name, labels }, type: "Opaque",
@@ -97,18 +100,7 @@ function manifests({ name, agentId, companyId, apiServerKey, anthropicKey, model
       spec: { accessModes: ["ReadWriteOnce"], storageClassName: "local-path", resources: { requests: { storage: "5Gi" } } } },
     { apiVersion: "v1", kind: "Service", metadata: { name, labels },
       spec: { type: "NodePort", externalTrafficPolicy: "Local", selector, ports: [{ name: "api", port: 8642, targetPort: 8642 }] } },
-    { apiVersion: "networking.k8s.io/v1", kind: "NetworkPolicy", metadata: { name, labels },
-      spec: { podSelector: { matchLabels: selector }, policyTypes: ["Ingress", "Egress"],
-        // Ingress vazio: só o próprio node (Paperclip em 127.0.0.1 e as probes do kubelet) alcança a API.
-        // Com externalTrafficPolicy Local o IP de origem da rede é preservado, então outros hosts e pods são bloqueados.
-        ingress: [],
-        egress: [
-          { to: [{ namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kube-system" } },
-                   podSelector: { matchLabels: { "k8s-app": "kube-dns" } } }],
-            ports: [{ protocol: "UDP", port: 53 }, { protocol: "TCP", port: 53 }] },
-          { to: [{ ipBlock: { cidr: "0.0.0.0/0", except: PRIVATE_V4 } }], ports: [{ protocol: "TCP", port: 443 }] },
-          { to: [{ ipBlock: { cidr: `${pc.host}/32` } }], ports: [{ protocol: "TCP", port: pc.port }] },
-        ] } },
+    agentPolicy({ name, labels, selector, mode, pc }),
     { apiVersion: "apps/v1", kind: "StatefulSet", metadata: { name, labels },
       spec: { replicas, serviceName: name, selector: { matchLabels: selector },
         persistentVolumeClaimRetentionPolicy: { whenDeleted: "Retain", whenScaled: "Retain" },
@@ -131,6 +123,7 @@ function manifests({ name, agentId, companyId, apiServerKey, anthropicKey, model
                 { name: "API_SERVER_PORT", value: "8642" },
                 { name: "API_SERVER_KEY", valueFrom: { secretKeyRef: { name, key: "API_SERVER_KEY" } } },
                 { name: "ANTHROPIC_API_KEY", valueFrom: { secretKeyRef: { name, key: "ANTHROPIC_API_KEY" } } },
+                ...proxyEnv(mode, proxyIp, pc),
               ],
               ports: [{ containerPort: 8642, name: "api" }],
               securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
@@ -153,15 +146,26 @@ export async function readApiServerKey(name) {
   } catch { return null; }
 }
 
-// Cria/atualiza todos os recursos do agente (replicas 1). Não espera.
-export async function applyHermes({ agentId, companyId, anthropicKey, model }) {
+// Cria/atualiza todos os recursos do agente (replicas 1), incluindo a saída para a internet
+// (egress = adapterConfig do agente: egressMode/egressAllow). Não espera o pod.
+export async function applyHermes({ agentId, companyId, anthropicKey, model, egress }) {
   if (!anthropicKey) throw new Error("Hermes Kubernetes: chave Anthropic não configurada.");
   if (/[\r\n]/.test(anthropicKey)) throw new Error("Hermes Kubernetes: a chave Anthropic contém quebra de linha.");
   const name = resourceName(agentId);
   const pc = await paperclipUrl();
   const apiServerKey = (await readApiServerKey(name)) || randomBytes(32).toString("base64url");
+  const { mode, rules } = effectiveRules(egress);
+  const proxyIp = mode === "open" ? null
+    : await ensureProxy({ name, labels: labelsFor(agentId, companyId), selector: selectorFor(agentId), rules });
   await kubectl(["apply", "-f", "-"], JSON.stringify(manifests({
-    name, agentId, companyId, apiServerKey, anthropicKey, model: str(model) || DEFAULT_MODEL, replicas: 1, pc })));
+    name, agentId, companyId, apiServerKey, anthropicKey, model: str(model) || DEFAULT_MODEL, replicas: 1, pc, mode, proxyIp })));
+  if (mode === "open") {
+    // Variáveis de proxy postas fora do apply (pelo adapter) não somem com o apply: remove explicitamente.
+    if (await envValue(name, "HTTPS_PROXY")) await unsetEnv(name, ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "NO_PROXY", "no_proxy"]);
+    await removeProxy(name);
+  } else {
+    await pushAllow(name, rules).catch(() => {}); // pod do proxy pode ainda estar subindo: o Secret já tem a lista
+  }
   return name;
 }
 
@@ -211,7 +215,7 @@ export async function podCount(agentId) {
 }
 
 export async function envValue(name, key) {
-  if (!/^[A-Z_][A-Z0-9_]*$/.test(key)) throw new Error(`variável inválida: ${key}`);
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new Error(`variável inválida: ${key}`);
   try {
     return (await kubectl(["get", "statefulset", name, "-o",
       `jsonpath={.spec.template.spec.containers[0].env[?(@.name=="${key}")].value}`])).trim();
@@ -221,6 +225,11 @@ export async function envValue(name, key) {
 // pairs: ["CHAVE=valor", ...] numa única mudança (um rollout só).
 export async function setEnv(name, pairs) {
   await kubectl(["set", "env", `statefulset/${name}`, "-c", "hermes", ...pairs]);
+}
+
+export async function unsetEnv(name, keys) {
+  for (const k of keys) if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error(`variável inválida: ${k}`);
+  await kubectl(["set", "env", `statefulset/${name}`, "-c", "hermes", ...keys.map((k) => `${k}-`)]);
 }
 
 export async function currentModel(name) { return envValue(name, "HERMES_MODEL"); }

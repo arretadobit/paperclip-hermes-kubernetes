@@ -21,7 +21,8 @@ const css = {
   pre: { whiteSpace: "pre-wrap", wordBreak: "break-word", fontFamily: "ui-monospace, monospace", fontSize: 12, margin: 0, maxHeight: 520, overflow: "auto" },
   badge: (tone) => ({
     fontSize: 11, padding: "1px 8px", borderRadius: 999, whiteSpace: "nowrap",
-    background: tone === "hermes" ? "rgba(34,197,94,.15)" : tone === "paperclip" ? "rgba(59,130,246,.15)" : "rgba(127,127,127,.15)",
+    background: tone === "hermes" ? "rgba(34,197,94,.15)" : tone === "paperclip" ? "rgba(59,130,246,.15)"
+      : tone === "warn" ? "rgba(245,158,11,.18)" : tone === "bad" ? "rgba(239,68,68,.18)" : "rgba(127,127,127,.15)",
   }),
   bar: (pct) => ({ height: 6, borderRadius: 3, background: `linear-gradient(90deg, ${pct > 90 ? "#ef4444" : pct > 70 ? "#f59e0b" : "#22c55e"} ${pct}%, rgba(127,127,127,.2) ${pct}%)` }),
 };
@@ -32,12 +33,23 @@ function when(ms) {
   return d.toLocaleString("pt-BR", { dateStyle: "short", timeStyle: "short" });
 }
 
-function FileView({ file, hint, empty }) {
-  if (!file?.content) return h("div", { style: css.card }, h("div", { style: css.muted }, empty));
+const norm = (t) => (t ?? "").replace(/\r\n/g, "\n").trim();
+
+// Compara o arquivo do pod com o campo do Harness/Runtime.
+function SyncBadge({ file, configured, field }) {
+  if (!configured) return h("span", { style: css.badge("") }, `Campo ${field} vazio no Harness/Runtime: o pod é a fonte`);
+  if (norm(file?.content) === norm(configured)) return h("span", { style: css.badge("hermes") }, "Igual ao Harness/Runtime ✓");
+  return h("span", { style: css.badge("warn") }, "Diferente do Harness/Runtime: o pod recebe a versão do dashboard ao salvar o agente ou na próxima execução");
+}
+
+function FileView({ file, hint, empty, configured, field }) {
+  const badge = field ? h("div", null, h(SyncBadge, { file, configured, field })) : null;
+  if (!file?.content) return h("div", { style: { display: "grid", gap: 8 } }, badge, h("div", { style: css.card }, h("div", { style: css.muted }, empty)));
   return h("div", { style: { display: "grid", gap: 8 } },
     h("div", { style: css.row },
       h("code", { style: css.muted }, file.path),
       h("span", { style: css.muted }, `alterado em ${when(file.modifiedAt)}`)),
+    badge,
     hint ? h("div", { style: css.muted }, hint) : null,
     h("div", { style: css.card }, h(MarkdownBlock, { content: file.content })));
 }
@@ -126,6 +138,56 @@ function HistoryView({ history, companyId, agentId }) {
       open === c.hash ? h("div", { style: { marginTop: 12 } }, h(CommitBody, { companyId, agentId, hash: c.hash })) : null)));
 }
 
+const MODE_LABEL = {
+  open: "Liberado: qualquer site HTTPS",
+  allowlist: "Só a lista (+ Anthropic)",
+  blocked: "Bloqueado (só Anthropic)",
+};
+
+function NetworkView({ companyId, agentId }) {
+  const { data, loading, error, refresh } = usePluginData("hermes-egress", { companyId, agentId });
+  const [showAllowed, setShowAllowed] = useState(false);
+  if (loading && !data) return h(Spinner, { size: "sm" });
+  if (error) return h("div", { style: css.card }, `Não consegui ler a rede: ${error.message}`);
+  const restrictedWanted = data.mode !== "open";
+  const inSync = (data.effective === "restricted") === restrictedWanted;
+  const denied = data.events.filter((e) => !e.ok);
+  const allowed = data.events.filter((e) => e.ok);
+  const byHost = {};
+  for (const e of allowed) { const k = `${e.host}:${e.port}`; byHost[k] = byHost[k] || { n: 0, last: e.t }; byHost[k].n += 1; }
+  return h("div", { style: { display: "grid", gap: 12 } },
+    h("div", { style: css.card },
+      h("div", { style: css.row },
+        h("div", null,
+          h("div", { style: { fontWeight: 600 } }, `Acesso à internet: ${MODE_LABEL[data.mode]}`),
+          h("div", { style: css.muted }, "Configure em Harness/Runtime → Acesso à internet e Hosts permitidos. A Anthropic e o Paperclip ficam sempre liberados.")),
+        h("button", { style: css.btn, onClick: () => refresh() }, loading ? "Atualizando…" : "Atualizar")),
+      h("div", { style: { marginTop: 8 } },
+        inSync
+          ? h("span", { style: css.badge("hermes") }, data.effective === "restricted" ? (data.proxyReady ? "Valendo no pod ✓ (proxy de saída ativo)" : "Proxy de saída subindo…") : "Valendo no pod ✓")
+          : h("span", { style: css.badge("warn") }, "Pendente: o modo novo ainda não vale no pod. Ele é aplicado ao salvar (se o agente não estiver executando) ou no início da próxima execução; o pod reinicia."))),
+    restrictedWanted ? h("div", { style: css.card },
+      h("div", { style: { fontWeight: 600, marginBottom: 6 } }, `Permitidos (${data.rules.length})`),
+      data.rules.map((r, i) => h("div", { key: i, style: { ...css.row, padding: "2px 0" } },
+        h("code", null, `${r.kind === "suffix" ? "*." : ""}${r.value}${r.port !== 443 ? `:${r.port}` : ""}`),
+        h("span", { style: css.muted }, r.fixed ? `sempre (${r.note})` : r.kind === "cidr" ? "IP/rede" : r.kind === "suffix" ? "domínio e subdomínios" : "domínio"))),
+      data.invalid.length ? h("div", { style: { marginTop: 8 } }, h("span", { style: css.badge("bad") }, `Ignorados (formato inválido): ${data.invalid.join(", ")}`)) : null) : null,
+    data.effective === "restricted" ? h("div", { style: css.card },
+      h("div", { style: { fontWeight: 600, marginBottom: 6 } }, `Tentativas bloqueadas (${denied.length})`),
+      h("div", { style: { ...css.muted, marginBottom: 6 } }, "Cada vez que o agente tenta sair para um host fora da lista. Hosts estranhos aqui podem indicar um documento ou site tentando enganar o agente."),
+      denied.length
+        ? denied.slice(0, 100).map((e, i) => h("div", { key: i, style: { ...css.row, padding: "2px 0" } },
+            h("code", null, `${e.host}:${e.port}`),
+            h("span", { style: css.muted }, `${when(Date.parse(e.t))}${e.reason ? ` · ${e.reason}` : ""}`)))
+        : h("div", { style: css.muted }, "Nenhuma."),
+      h("div", { style: { ...css.row, marginTop: 10 } },
+        h("div", { style: { fontWeight: 600 } }, `Conexões permitidas (${allowed.length})`),
+        h("button", { style: css.btn, onClick: () => setShowAllowed(!showAllowed) }, showAllowed ? "Esconder" : "Mostrar")),
+      showAllowed ? Object.entries(byHost).map(([k, v]) => h("div", { key: k, style: { ...css.row, padding: "2px 0" } },
+        h("code", null, k), h("span", { style: css.muted }, `${v.n}× · última ${when(Date.parse(v.last))}`))) : null,
+      h("div", { style: { ...css.muted, marginTop: 8 } }, "O registro fica no proxy e recomeça quando o agente é pausado e retomado.")) : null);
+}
+
 export function HermesAgentTab({ context }) {
   const companyId = context.companyId, agentId = context.entityId;
   const [tab, setTab] = useState("soul");
@@ -138,15 +200,17 @@ export function HermesAgentTab({ context }) {
 
   const f = data.files;
   const tabs = [
-    ["soul", "Identidade"], ["project", "Regras"], ["memory", "Memória"], ["user", "Perfil"],
-    ["skills", `Skills (${data.skills.length})`], ["history", `Histórico (${data.history.length})`],
+    ["soul", "Personalidade (SOUL.md)"], ["project", "Regras (HERMES.md)"], ["memory", "Memória"], ["user", "Perfil"],
+    ["skills", `Skills (${data.skills.length})`], ["history", `Histórico (${data.history.length})`], ["network", "Rede"],
   ];
   let body;
-  if (tab === "soul") body = h(FileView, { file: f.soul, empty: "Sem SOUL.md: o Hermes usa a identidade padrão.", hint: "SOUL.md: quem o agente é. Primeiro bloco do prompt, sempre carregado. Se o campo SOUL.md do Harness/Runtime estiver preenchido, ele substitui este arquivo antes de cada execução." });
-  else if (tab === "project") body = h(FileView, { file: f.project, empty: "Sem HERMES.md na pasta de trabalho.", hint: "HERMES.md: regras da pasta de trabalho (/opt/data/workspace), carregadas em toda sessão. Editável no Harness/Runtime." });
+  const cfg = data.configured ?? {};
+  if (tab === "soul") body = h(FileView, { file: f.soul, configured: cfg.soul, field: "SOUL.md", empty: "Sem SOUL.md: o Hermes usa a identidade padrão.", hint: "SOUL.md: quem o agente é (personalidade, tom, limites). Primeiro bloco do prompt, sempre carregado. Edite no Harness/Runtime." });
+  else if (tab === "project") body = h(FileView, { file: f.project, configured: cfg.project, field: "HERMES.md", empty: "Sem HERMES.md na pasta de trabalho.", hint: "HERMES.md: regras de trabalho, na pasta /opt/data/workspace, carregadas em toda sessão. Edite no Harness/Runtime." });
   else if (tab === "memory") body = h(EntriesView, { file: f.memory, limit: data.limits.memory, empty: "O Hermes ainda não anotou nada.", hint: "MEMORY.md: anotações que o próprio Hermes faz (fatos do ambiente, lições, convenções). Só ele escreve." });
   else if (tab === "user") body = h(EntriesView, { file: f.user, limit: data.limits.user, empty: "Perfil vazio.", hint: "USER.md: o que o Hermes sabe de quem ele atende. Começa com o USER.md inicial do Harness/Runtime; depois o Hermes mantém." });
   else if (tab === "skills") body = h(SkillsView, { skills: data.skills, companyId, agentId });
+  else if (tab === "network") body = h(NetworkView, { companyId, agentId });
   else body = h(HistoryView, { history: data.history, companyId, agentId });
 
   return h("div", { style: css.wrap },

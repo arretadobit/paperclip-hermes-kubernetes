@@ -7,10 +7,11 @@ import { createHermesGatewayServerAdapter } from "@paperclipai/hermes-paperclip-
 import {
   NAMESPACE, paperclipUrl, DEFAULT_MODEL, str, kubectl, resourceName, readApiServerKey, nodePort,
   waitHealthy, exists, applyHermes, currentModel, setModel, envValue, setEnv,
-  MODELS, HERMES_HOME, WORKSPACE,
+  MODELS, HERMES_HOME, WORKSPACE, labelsFor, selectorFor,
 } from "./k8s.js";
+import { applyEgress } from "./egress.js";
 import {
-  FILES, SKILLS_DIR, ENTRY_DELIMITER, podExec, historyCommit, listPodSkills,
+  FILES, SKILLS_DIR, ENTRY_DELIMITER, podExec, historyCommit, listPodSkills, syncFiles,
 } from "./pod-files.js";
 
 export const type = "hermes_kubernetes";
@@ -25,7 +26,9 @@ O plugin "Hermes Kubernetes" cria o pod ao finalizar o setup do agente, para ao 
 religa ao retomar e remove ao terminar. A chave do modelo fica nas configurações do plugin.
 Campos: model, sessionKeyStrategy, timeoutSec, instructions (prompt extra por execução),
 soul (SOUL.md), workspaceRules (HERMES.md em ${WORKSPACE}), userSeed (USER.md inicial),
-reportChanges (avisar quando o Hermes mudar memória, perfil ou skills).
+reportChanges (avisar quando o Hermes mudar memória, perfil ou skills),
+egressMode (open | allowlist | blocked) e egressAllow (um host por linha) para a saída à internet.
+Ao salvar o agente no dashboard, o plugin já grava SOUL.md/HERMES.md e aplica a rede no pod (se estiver rodando).
 Histórico: a cada execução o estado de SOUL.md, HERMES.md, memories/ e skills/ é versionado em git
 dentro do pod (${HERMES_HOME}/.paperclip-history) e aparece na aba "Hermes" do agente.`;
 
@@ -53,6 +56,8 @@ async function resolveTarget(ctx, log) {
     await setEnv(name, changes);
     await kubectl(["rollout", "status", `statefulset/${name}`, "--timeout=240s"]);
   }
+  // Saída para a internet do jeito que está no dashboard (pode reiniciar o pod se o modo mudou).
+  await applyEgress({ name, labels: labelsFor(ctx.agent.id, ctx.agent.companyId), selector: selectorFor(ctx.agent.id), config, log });
   const port = await nodePort(name);
   const apiKey = await readApiServerKey(name);
   if (!port || !apiKey) throw new Error(`Hermes Kubernetes: Service/Secret do pod ${name} ausente.`);
@@ -86,36 +91,6 @@ function gatewayConfig(config, target, extra) {
     ...(config.timeoutSec ? { timeoutSec: config.timeoutSec } : {}),
     instructions: extra ? `${base}\n\n${extra}` : base,
   };
-}
-
-// Grava um arquivo no pod só se o conteúdo mudou (troca atômica). Caminho é constante, conteúdo vai pelo stdin.
-const WRITE_IF_CHANGED = (f) => `set -e; F='${f}'; T="$F.paperclip-tmp"; mkdir -p "$(dirname "$F")"; cat > "$T";
-if [ -f "$F" ] && [ "$(sha256sum < "$T")" = "$(sha256sum < "$F")" ]; then rm -f "$T"; else mv -f "$T" "$F"; echo changed; fi`;
-// Grava só se o arquivo não existe ou está vazio (ponto de partida; depois o Hermes mantém).
-const WRITE_IF_EMPTY = (f) => `set -e; F='${f}'; if [ -s "$F" ]; then cat > /dev/null; exit 0; fi;
-mkdir -p "$(dirname "$F")"; cat > "$F.paperclip-tmp"; mv -f "$F.paperclip-tmp" "$F"; echo seeded`;
-
-function withNewline(text) { return text.endsWith("\n") ? text : `${text}\n`; }
-
-// Campos do dashboard -> arquivos nativos. Campo vazio = não mexe no arquivo do pod.
-async function syncFiles(name, config, log) {
-  await podExec(name, `mkdir -p '${WORKSPACE}'`);
-  const soul = str(config.soul);
-  if (soul && (await podExec(name, WRITE_IF_CHANGED(FILES.soul), withNewline(soul))).includes("changed")) {
-    await log("[hermes-kubernetes] SOUL.md atualizado a partir do dashboard\n");
-  }
-  const rules = str(config.workspaceRules);
-  if (rules && (await podExec(name, WRITE_IF_CHANGED(FILES.project), withNewline(rules))).includes("changed")) {
-    await log(`[hermes-kubernetes] ${FILES.project} atualizado a partir do dashboard\n`);
-  }
-  const seed = str(config.userSeed);
-  if (seed) {
-    // Uma linha só com "§" separa entradas, como no MemoryStore do Hermes.
-    const body = seed.split(/\n\s*§\s*\n/).map((e) => e.trim()).filter(Boolean).join(ENTRY_DELIMITER);
-    if ((await podExec(name, WRITE_IF_EMPTY(FILES.user), body)).includes("seeded")) {
-      await log("[hermes-kubernetes] USER.md inicial gravado (a partir de agora o Hermes mantém)\n");
-    }
-  }
 }
 
 // Foto dos arquivos que o Hermes pode mudar sozinho: conteúdo dos .md e hash de cada SKILL.md.
@@ -324,15 +299,24 @@ export function getConfigSchema() {
       ],
       hint: "Issue scoped evita misturar sessões entre tarefas (a memória de longo prazo do Hermes é sempre compartilhada)." },
     { key: "timeoutSec", label: "Timeout seconds", type: "number" },
-    { key: "soul", label: "SOUL.md — identidade do Hermes", type: "textarea",
-      hint: "Quem o agente é: papel, tom, limites. Primeiro bloco do prompt do Hermes, sempre carregado e em cache. Vazio = mantém o SOUL.md atual do pod." },
-    { key: "workspaceRules", label: `HERMES.md — regras do espaço de trabalho (${WORKSPACE})`, type: "textarea",
-      hint: "Como trabalhar: arquivos, rotinas, fontes de dados. Carregado em toda sessão. Vazio = mantém o arquivo atual." },
+    { key: "soul", label: "SOUL.md — personalidade (gravada no pod ao salvar)", type: "textarea",
+      hint: "Quem o agente é: papel, tom, limites. Primeiro bloco do prompt do Hermes, sempre carregado. Vazio = mantém o SOUL.md atual do pod. Veja o que está valendo na aba Hermes." },
+    { key: "workspaceRules", label: "HERMES.md — regras de trabalho (gravadas no pod ao salvar)", type: "textarea",
+      hint: `Como trabalhar: arquivos, rotinas, fontes de dados. Fica em ${WORKSPACE}/HERMES.md, carregado em toda sessão. Vazio = mantém o arquivo atual.` },
     { key: "userSeed", label: "USER.md inicial — perfil de quem o agente atende", type: "textarea",
       hint: "Gravado só se o USER.md estiver vazio; depois o próprio Hermes mantém. Separe entradas com uma linha contendo só §. Limite do Hermes: ~1.375 caracteres." },
     { key: "reportChanges", label: "Avisar mudanças na memória e nas skills", type: "select", default: "on",
       options: [{ value: "on", label: "Sim: log da execução + comentário na tarefa" }, { value: "off", label: "Não" }],
       hint: "Compara MEMORY.md, USER.md, SOUL.md, HERMES.md e as skills antes e depois de cada execução." },
+    { key: "egressMode", label: "Acesso à internet", type: "select", default: "open",
+      options: [
+        { value: "open", label: "Liberado: qualquer site HTTPS" },
+        { value: "allowlist", label: "Só a lista abaixo (+ Anthropic)" },
+        { value: "blocked", label: "Bloqueado (só Anthropic)" },
+      ],
+      hint: "Nos modos restritos o pod só sai por um proxy próprio que libera os hosts permitidos e registra as tentativas bloqueadas (aba Hermes → Rede). A Anthropic e o Paperclip ficam sempre liberados. Trocar o modo reinicia o pod." },
+    { key: "egressAllow", label: "Hosts permitidos (modo \"Só a lista\")", type: "textarea",
+      hint: "Um por linha: sheets.googleapis.com, *.exemplo.com (subdomínios), 192.168.1.50:8080, 10.0.0.0/24. Porta padrão 443. Só HTTPS. Vale na hora ao salvar." },
     { key: "instructions", label: "Instructions (prompt extra por execução)", type: "textarea",
       hint: "Enviado a cada execução, fora do cache do Hermes. Prefira SOUL.md/HERMES.md; use aqui só a ponte com o Paperclip." },
   ] };

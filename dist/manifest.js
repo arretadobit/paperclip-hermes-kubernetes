@@ -1,12 +1,12 @@
 const manifest = {
   id: "arretadobit.hermes-kubernetes",
   apiVersion: 1,
-  version: "0.6.0",
+  version: "0.7.0",
   displayName: "Hermes Kubernetes",
   description: "Cria, pausa, retoma e remove o pod Hermes persistente de cada agente Hermes Kubernetes · arretadobit.com",
   author: "arretadobit",
   categories: ["automation"],
-  capabilities: ["agents.read", "agents.lifecycle.manage", "secrets.read-ref", "ui.detailTab.register"],
+  capabilities: ["agents.read", "agents.lifecycle.manage", "secrets.read-ref", "ui.detailTab.register", "events.subscribe"],
   agentLifecycle: true,
   entrypoints: { worker: "./dist/worker.js", ui: "./dist/ui" },
   ui: {

@@ -2,8 +2,11 @@
 import { definePlugin, runWorker } from "@paperclipai/plugin-sdk";
 import {
   str, resourceName, applyHermes, isReady, exists, scale, podCount, deleteAll, remaining, kubectl, agentSelector, DEFAULT_MODEL,
+  labelsFor, selectorFor, envValue,
 } from "../k8s.js";
-import { readPodState, readPodSkill, readHistoryCommit, LIMITS } from "../pod-files.js";
+import { readPodState, readPodSkill, readHistoryCommit, LIMITS, syncFiles, historyCommit } from "../pod-files.js";
+import { applyEgress, effectiveRules, readEgressEvents, proxyReady, scaleProxy, ALWAYS } from "../egress.js";
+import { createHash } from "node:crypto";
 
 const ADAPTER_TYPES = new Set(["hermes_kubernetes"]);
 const versions = new Map(); // agentId -> maior versão vista (cerca de revisão)
@@ -38,12 +41,13 @@ async function handle(req) {
       // Sempre reaplica: leva chave/modelo atuais ao pod (o checksum no StatefulSet faz o rollout só se mudou).
       const { key, cfg } = await anthropicKey(req.companyId);
       const model = str(agent.adapterConfig?.model) || str(cfg.defaultModel) || DEFAULT_MODEL;
-      await applyHermes({ agentId: req.agentId, companyId: req.companyId, anthropicKey: key, model });
+      await applyHermes({ agentId: req.agentId, companyId: req.companyId, anthropicKey: key, model, egress: agent.adapterConfig });
       return done(req, (await isReady(name)) ? "complete" : "pending");
     }
     case "pausing": {
       if (!(await exists(name))) return done(req, "complete");
       await scale(name, 0);
+      await scaleProxy(name, 0);
       return done(req, (await podCount(req.agentId)) === 0 ? "complete" : "pending");
     }
     case "cleaning_up": {
@@ -72,13 +76,50 @@ async function hermesTarget(params) {
   return { name: resourceName(agentId), agent };
 }
 
+// Salvou o agente no dashboard: leva SOUL.md/HERMES.md/USER.md inicial e a rede ao pod na hora,
+// sem esperar a próxima execução. Pod parado: o adapter/plugin aplicam ao retomar ou executar.
+const applied = new Map(); // agentId -> hash dos campos já aplicados
+const APPLY_KEYS = ["soul", "workspaceRules", "userSeed", "egressMode", "egressAllow"];
+async function onAgentUpdated(event) {
+  const agentId = str(event.entityId), companyId = str(event.companyId);
+  if (!agentId || !companyId) return;
+  const agent = await host.agents.get(agentId, companyId);
+  if (!agent || !ADAPTER_TYPES.has(agent.adapterType)) return;
+  const cfg = agent.adapterConfig ?? {};
+  const sum = createHash("sha256").update(JSON.stringify(APPLY_KEYS.map((k) => cfg[k] ?? null))).digest("hex");
+  if (applied.get(agentId) === sum) return;
+  const name = resourceName(agentId);
+  if (!(await isReady(name))) return;
+  const busy = agent.status === "running";
+  await historyCommit(name, "Hermes", "Mudanças fora das execuções do Paperclip (antes de salvar no dashboard)").catch(() => {});
+  const changed = await syncFiles(name, cfg);
+  if (changed.length) await historyCommit(name, "Paperclip", `Dashboard: ${changed.join(", ")} (salvo no Harness/Runtime)`).catch(() => {});
+  const net = await applyEgress({ name, labels: labelsFor(agentId, companyId), selector: selectorFor(agentId), config: cfg, allowRollout: !busy });
+  if (net.applied) applied.set(agentId, sum);
+  host.logger.info(`hermes-kubernetes: salvo no dashboard aplicado em ${name}: ${changed.join(", ") || "arquivos sem mudança"}; rede ${net.mode}${net.pendingMode ? " (modo fica para a próxima execução)" : ""}`);
+}
+
 function registerData(ctx) {
   ctx.data.register("hermes-state", async (params) => {
     const { name, agent } = await hermesTarget(params);
     if (!name) return { supported: false, adapterType: agent.adapterType };
     if (!(await isReady(name))) return { supported: true, running: false };
     const state = await readPodState(name);
-    return { supported: true, running: true, limits: LIMITS, ...state };
+    const cfg = agent.adapterConfig ?? {};
+    return { supported: true, running: true, limits: LIMITS, ...state,
+      configured: { soul: str(cfg.soul), project: str(cfg.workspaceRules), userSeed: str(cfg.userSeed) } };
+  });
+  ctx.data.register("hermes-egress", async (params) => {
+    const { name, agent } = await hermesTarget(params);
+    if (!name) throw new Error("agente não é Hermes Kubernetes");
+    const { mode, rules, invalid } = effectiveRules(agent.adapterConfig ?? {});
+    const restricted = Boolean(await envValue(name, "HTTPS_PROXY"));
+    const ready = restricted && (await proxyReady(name));
+    let events = [];
+    if (ready) { try { events = await readEgressEvents(name, 400); } catch { /* proxy reiniciando */ } }
+    return { mode, effective: restricted ? "restricted" : "open", proxyReady: ready, always: ALWAYS.length,
+      rules: rules.map((r, i) => ({ kind: r.kind, value: r.value, port: r.port, fixed: i < ALWAYS.length, note: r.note ?? "" })),
+      invalid, events };
   });
   ctx.data.register("hermes-skill", async (params) => {
     const { name } = await hermesTarget(params);
@@ -96,6 +137,9 @@ const plugin = definePlugin({
   async setup(ctx) {
     host = ctx;
     registerData(ctx);
+    ctx.events.on("agent.updated", async (event) => {
+      try { await onAgentUpdated(event); } catch (e) { ctx.logger.error(`hermes-kubernetes: aplicar ao salvar falhou: ${e.message}`); }
+    });
     ctx.logger.info("hermes-kubernetes: plugin pronto");
   },
   async onHealth() {

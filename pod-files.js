@@ -1,7 +1,7 @@
 // Arquivos nativos do Hermes dentro do pod: leitura (aba "Hermes" e tela de Skills),
 // histórico versionado em git (um commit por execução) e lista de skills.
 // Usado pelo adapter (index.js) e pelo plugin (dist/worker.js).
-import { kubectl, HERMES_HOME, WORKSPACE } from "./k8s.js";
+import { kubectl, str, HERMES_HOME, WORKSPACE } from "./k8s.js";
 
 export const FILES = {
   soul: `${HERMES_HOME}/SOUL.md`,              // identidade: 1º bloco do prompt de sistema, sempre
@@ -120,4 +120,40 @@ const SAFE_HASH = /^[0-9a-f]{7,40}$/;
 export async function readHistoryCommit(name, hash) {
   if (!SAFE_HASH.test(hash)) throw new Error("commit inválido");
   return podExec(name, `${GIT_ENV}; git show --no-color --format='%h %ad %an%n%s%n' --date=iso-strict --stat --patch '${hash}' | head -c 300000`);
+}
+
+// ---- Campos do dashboard -> arquivos nativos (adapter antes da execução e plugin ao salvar) ----
+// Grava um arquivo no pod só se o conteúdo mudou (troca atômica). Caminho é constante, conteúdo vai pelo stdin.
+const WRITE_IF_CHANGED = (f) => `set -e; F='${f}'; T="$F.paperclip-tmp"; mkdir -p "$(dirname "$F")"; cat > "$T";
+if [ -f "$F" ] && [ "$(sha256sum < "$T")" = "$(sha256sum < "$F")" ]; then rm -f "$T"; else mv -f "$T" "$F"; echo changed; fi`;
+// Grava só se o arquivo não existe ou está vazio (ponto de partida; depois o Hermes mantém).
+const WRITE_IF_EMPTY = (f) => `set -e; F='${f}'; if [ -s "$F" ]; then cat > /dev/null; exit 0; fi;
+mkdir -p "$(dirname "$F")"; cat > "$F.paperclip-tmp"; mv -f "$F.paperclip-tmp" "$F"; echo seeded`;
+
+function withNewline(text) { return text.endsWith("\n") ? text : `${text}\n`; }
+
+// Campos do dashboard -> arquivos nativos. Campo vazio = não mexe no arquivo do pod.
+export async function syncFiles(name, config, log = async () => {}) {
+  const changed = [];
+  await podExec(name, `mkdir -p '${WORKSPACE}'`);
+  const soul = str(config.soul);
+  if (soul && (await podExec(name, WRITE_IF_CHANGED(FILES.soul), withNewline(soul))).includes("changed")) {
+    changed.push("SOUL.md");
+    await log("[hermes-kubernetes] SOUL.md atualizado a partir do dashboard\n");
+  }
+  const rules = str(config.workspaceRules);
+  if (rules && (await podExec(name, WRITE_IF_CHANGED(FILES.project), withNewline(rules))).includes("changed")) {
+    changed.push("HERMES.md");
+    await log(`[hermes-kubernetes] ${FILES.project} atualizado a partir do dashboard\n`);
+  }
+  const seed = str(config.userSeed);
+  if (seed) {
+    // Uma linha só com "§" separa entradas, como no MemoryStore do Hermes.
+    const body = seed.split(/\n\s*§\s*\n/).map((e) => e.trim()).filter(Boolean).join(ENTRY_DELIMITER);
+    if ((await podExec(name, WRITE_IF_EMPTY(FILES.user), body)).includes("seeded")) {
+      changed.push("USER.md inicial");
+      await log("[hermes-kubernetes] USER.md inicial gravado (a partir de agora o Hermes mantém)\n");
+    }
+  }
+  return changed;
 }
