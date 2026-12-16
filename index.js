@@ -10,6 +10,7 @@ import {
   MODELS, HERMES_HOME, WORKSPACE, labelsFor, selectorFor,
 } from "./k8s.js";
 import { applyEgress } from "./egress.js";
+import { applySlack } from "./slack.js";
 import {
   FILES, SKILLS_DIR, ENTRY_DELIMITER, podExec, historyCommit, listPodSkills, syncFiles,
 } from "./pod-files.js";
@@ -27,7 +28,9 @@ religa ao retomar e remove ao terminar. A chave do modelo fica nas configuraçõ
 Campos: model, sessionKeyStrategy, timeoutSec, instructions (prompt extra por execução),
 soul (SOUL.md), workspaceRules (HERMES.md em ${WORKSPACE}), userSeed (USER.md inicial),
 reportChanges (avisar quando o Hermes mudar memória, perfil ou skills),
-egressMode (open | allowlist | blocked) e egressAllow (um host por linha) para a saída à internet.
+egressMode (open | allowlist | blocked) e egressAllow (um host por linha) para a saída à internet,
+slackEnabled (on | off), slackAllowedUsers (Member IDs) e slackHomeChannel (canal de avisos) para conversar pelo Slack;
+os tokens SLACK_BOT_TOKEN (xoxb-) e SLACK_APP_TOKEN (xapp-) ficam em Secrets & variables do agente.
 Ao salvar o agente no dashboard, o plugin já grava SOUL.md/HERMES.md e aplica a rede no pod (se estiver rodando).
 Histórico: a cada execução o estado de SOUL.md, HERMES.md, memories/ e skills/ é versionado em git
 dentro do pod (${HERMES_HOME}/.paperclip-history) e aparece na aba "Hermes" do agente.`;
@@ -58,6 +61,9 @@ async function resolveTarget(ctx, log) {
   }
   // Saída para a internet do jeito que está no dashboard (pode reiniciar o pod se o modo mudou).
   await applyEgress({ name, labels: labelsFor(ctx.agent.id, ctx.agent.companyId), selector: selectorFor(ctx.agent.id), config, log });
+  // Conversa pelo Slack: os tokens só chegam aqui (Secrets & variables do agente, resolvidos pelo Paperclip na execução).
+  const chat = await applySlack({ name, labels: labelsFor(ctx.agent.id, ctx.agent.companyId), config, tokensEnv: config.env, log });
+  if (chat.state === "missing-tokens") await log("[hermes-kubernetes] Slack ligado, mas faltam SLACK_BOT_TOKEN/SLACK_APP_TOKEN em Secrets & variables do agente\n");
   const port = await nodePort(name);
   const apiKey = await readApiServerKey(name);
   if (!port || !apiKey) throw new Error(`Hermes Kubernetes: Service/Secret do pod ${name} ausente.`);
@@ -317,6 +323,13 @@ export function getConfigSchema() {
       hint: "Nos modos restritos o pod só sai por um proxy próprio que libera os hosts permitidos e registra as tentativas bloqueadas (aba Hermes → Rede). A Anthropic e o Paperclip ficam sempre liberados. Trocar o modo reinicia o pod." },
     { key: "egressAllow", label: "Hosts permitidos (modo \"Só a lista\")", type: "textarea",
       hint: "Um por linha: sheets.googleapis.com, *.exemplo.com (subdomínios), 192.168.1.50:8080, 10.0.0.0/24. Porta padrão 443. Só HTTPS. Vale na hora ao salvar." },
+    { key: "slackEnabled", label: "Conversa pelo Slack", type: "select", default: "off",
+      options: [{ value: "off", label: "Desligada" }, { value: "on", label: "Ligada (Socket Mode, nada exposto)" }],
+      hint: "Os tokens vão em Secrets & variables do agente: SLACK_BOT_TOKEN (xoxb-…) e SLACK_APP_TOKEN (xapp-…). Eles chegam ao pod na próxima execução do agente; depois disso mudanças aqui valem ao salvar. O Slack é liberado na Rede automaticamente." },
+    { key: "slackAllowedUsers", label: "Slack: quem pode falar com o agente", type: "text",
+      hint: "Member IDs separados por vírgula (Perfil no Slack → ⋮ → Copiar ID de membro, começa com U). Vazio = o agente não responde ninguém." },
+    { key: "slackHomeChannel", label: "Slack: canal de avisos (opcional)", type: "text",
+      hint: "ID do canal (começa com C; Detalhes do canal → rodapé) onde o agente manda avisos por conta própria (rotinas). Convide o bot para o canal." },
     { key: "instructions", label: "Instructions (prompt extra por execução)", type: "textarea",
       hint: "Enviado a cada execução, fora do cache do Hermes. Prefira SOUL.md/HERMES.md; use aqui só a ponte com o Paperclip." },
   ] };

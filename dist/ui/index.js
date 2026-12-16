@@ -188,6 +188,42 @@ function NetworkView({ companyId, agentId }) {
       h("div", { style: { ...css.muted, marginTop: 8 } }, "O registro fica no proxy e recomeça quando o agente é pausado e retomado.")) : null);
 }
 
+function SlackView({ companyId, agentId }) {
+  const { data, loading, error, refresh } = usePluginData("hermes-slack", { companyId, agentId });
+  const [showLog, setShowLog] = useState(false);
+  if (loading && !data) return h(Spinner, { size: "sm" });
+  if (error) return h("div", { style: css.card }, `Não consegui ler o estado do Slack: ${error.message}`);
+  let status;
+  if (!data.enabled) status = data.wired ? h("span", { style: css.badge("warn") }, "Desligada no dashboard; a conexão sai do pod ao salvar (ou na próxima execução)")
+    : h("span", { style: css.badge("") }, "Desligada");
+  else if (!data.hasTokens) status = h("span", { style: css.badge("warn") }, "Faltam os tokens: cadastre SLACK_BOT_TOKEN e SLACK_APP_TOKEN em Secrets & variables do agente e rode uma tarefa");
+  else if (!data.inSync) status = h("span", { style: css.badge("warn") }, "Pendente: aplica ao salvar (se o agente não estiver executando) ou no início da próxima execução; o pod reinicia");
+  else if (data.connected) status = h("span", { style: css.badge("hermes") }, "Conectado ao Slack ✓");
+  else if (/fail|error/i.test(data.lastStatus)) status = h("span", { style: css.badge("bad") }, "Falha ao conectar: veja o registro abaixo");
+  else status = h("span", { style: css.badge("warn") }, "Conectando…");
+  return h("div", { style: { display: "grid", gap: 12 } },
+    h("div", { style: css.card },
+      h("div", { style: css.row },
+        h("div", null,
+          h("div", { style: { fontWeight: 600 } }, `Conversa pelo Slack: ${data.enabled ? "ligada" : "desligada"}`),
+          h("div", { style: css.muted }, "O pod abre a conexão com o Slack (Socket Mode): nada da sua rede fica exposto. Configure em Harness/Runtime → Conversa pelo Slack.")),
+        h("button", { style: css.btn, onClick: () => refresh() }, loading ? "Atualizando…" : "Atualizar")),
+      h("div", { style: { marginTop: 8 } }, status)),
+    data.enabled ? h("div", { style: css.card },
+      h("div", { style: { fontWeight: 600, marginBottom: 6 } }, `Quem pode falar com o agente (${data.users.length})`),
+      data.users.length ? data.users.map((u) => h("div", { key: u }, h("code", null, u)))
+        : h("span", { style: css.badge("bad") }, "Ninguém: o agente ignora todas as mensagens. Preencha \"Slack: quem pode falar com o agente\"."),
+      data.invalidUsers.length ? h("div", { style: { marginTop: 6 } }, h("span", { style: css.badge("bad") }, `Ignorados (não parecem Member ID): ${data.invalidUsers.join(", ")}`)) : null,
+      h("div", { style: { fontWeight: 600, margin: "10px 0 6px" } }, "Canal de avisos"),
+      data.homeChannel ? h("code", null, data.homeChannel)
+        : h("div", { style: css.muted }, data.homeChannelInvalid ? "ID inválido (deve começar com C)." : "Nenhum: o agente só responde quando alguém fala com ele.")) : null,
+    data.wired ? h("div", { style: css.card },
+      h("div", { style: css.row },
+        h("div", { style: { fontWeight: 600 } }, `Registro do Slack no pod (${data.log.length})`),
+        h("button", { style: css.btn, onClick: () => setShowLog(!showLog) }, showLog ? "Esconder" : "Mostrar")),
+      showLog ? h("pre", { style: { ...css.pre, marginTop: 8 } }, data.log.join("\n") || "Vazio.") : null) : null);
+}
+
 export function HermesAgentTab({ context }) {
   const companyId = context.companyId, agentId = context.entityId;
   const [tab, setTab] = useState("soul");
@@ -201,7 +237,7 @@ export function HermesAgentTab({ context }) {
   const f = data.files;
   const tabs = [
     ["soul", "Personalidade (SOUL.md)"], ["project", "Regras (HERMES.md)"], ["memory", "Memória"], ["user", "Perfil"],
-    ["skills", `Skills (${data.skills.length})`], ["history", `Histórico (${data.history.length})`], ["network", "Rede"],
+    ["skills", `Skills (${data.skills.length})`], ["history", `Histórico (${data.history.length})`], ["network", "Rede"], ["slack", "Slack"],
   ];
   let body;
   const cfg = data.configured ?? {};
@@ -211,6 +247,7 @@ export function HermesAgentTab({ context }) {
   else if (tab === "user") body = h(EntriesView, { file: f.user, limit: data.limits.user, empty: "Perfil vazio.", hint: "USER.md: o que o Hermes sabe de quem ele atende. Começa com o USER.md inicial do Harness/Runtime; depois o Hermes mantém." });
   else if (tab === "skills") body = h(SkillsView, { skills: data.skills, companyId, agentId });
   else if (tab === "network") body = h(NetworkView, { companyId, agentId });
+  else if (tab === "slack") body = h(SlackView, { companyId, agentId });
   else body = h(HistoryView, { history: data.history, companyId, agentId });
 
   return h("div", { style: css.wrap },

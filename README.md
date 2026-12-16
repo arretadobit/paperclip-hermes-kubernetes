@@ -160,6 +160,38 @@ for the next run.
 Saving the agent in the dashboard also writes SOUL.md and HERMES.md to the running pod right away. You don't have to
 wait for the next run.
 
+### Talking to the agent on Slack
+
+Hermes ships a Slack adapter that uses **Socket Mode**: the pod opens an outbound WebSocket to Slack, so nothing on
+your network is exposed and no public URL is needed. Each agent is its own Slack app (bot).
+
+1. Create a Slack app from a manifest (api.slack.com/apps → Create New App → From a manifest). Generate one with
+   `hermes slack manifest --name <Agent> --no-assistant` inside the pod. Remove `features.slash_commands` if several
+   agents will share a workspace.
+2. Create an app-level token with the `connections:write` scope (`xapp-…`) and install the app to get the bot token
+   (`xoxb-…`).
+3. Store both as Paperclip secrets and bind them as **environment variables** of the agent (Secrets & variables):
+   `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`. An "API access" binding alone does not reach the pod.
+4. In Harness/Runtime set **Conversa pelo Slack** to on, add the Slack member IDs allowed to talk to the agent
+   (empty means Hermes ignores everyone) and, optionally, a channel ID for messages the agent sends on its own.
+
+Paperclip hands secrets to the adapter only during a run, so the tokens reach the pod at the start of the next run
+(the adapter stores them in the Secret `<agent>-slack` and restarts the pod once). After that, changes to the allowed
+users, the channel or turning Slack off apply on save. When Slack is on, `slack.com` and `*.slack.com` are allowed
+automatically in the restricted internet modes. The **Slack** section of the Hermes tab shows whether the bot is
+connected, who may talk to it, and the adapter's Slack log.
+
+Slack conversations happen inside Hermes, not in Paperclip: they do not create issues and their model usage does not
+show in Paperclip's costs. Hermes' memory is shared, so what the agent learns on Slack is there in the next task.
+
+### Secrets
+
+Secrets the plugin writes (`<agent>`, `<agent>-slack`) are applied with server-side apply and base64 `data`. A
+client-side `kubectl apply` would keep a full copy of the object, values included, in the
+`kubectl.kubernetes.io/last-applied-configuration` annotation, visible in `kubectl describe`. The plugin also removes
+that annotation from Secrets written by earlier versions when it updates them. To clean all of them at once:
+`kubectl -n hermes-kubernetes annotate secret --all kubectl.kubernetes.io/last-applied-configuration-`.
+
 ### The "Hermes" tab and history
 
 The plugin adds a **Hermes** tab to the agent page. It reads the pod live, so it shows what Hermes knows now,
@@ -167,6 +199,7 @@ not only what was configured:
 
 - **Identidade / Regras**: the current SOUL.md and HERMES.md.
 - **Memória / Perfil**: MEMORY.md and USER.md entry by entry, with how much of Hermes' character limit is used.
+- **Rede / Slack**: internet access in effect and blocked attempts; Slack connection status.
 - **Skills**: skills Hermes created or changed, and the bundled ones; click one to read it.
 - **Histórico**: one version per run, labelled with the task. Each version says who changed things (Hermes, or the
   dashboard via Paperclip) and shows the exact diff.
@@ -185,6 +218,7 @@ the plugin settings. Turn it on for agents whose memory matters.
 - `dist/manifest.js`, `dist/worker.js`: lifecycle plugin and the data behind the Hermes tab.
 - `dist/ui/index.js`: the Hermes tab (plain ESM, no build step).
 - `egress.js`, `egress-proxy.py`: per-agent egress proxy and network policies.
+- `slack.js`: Slack connection (tokens Secret, environment, status).
 - `pod-files.js`: reads the pod's Hermes files, skills and history; writes the history.
 - `k8s.js`: shared Kubernetes code (manifests, kubectl wrapper).
 - `k8s/base.yaml`: namespace, ServiceAccount, Role/RoleBinding, ConfigMap.

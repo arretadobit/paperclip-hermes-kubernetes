@@ -4,7 +4,8 @@ import {
   str, resourceName, applyHermes, isReady, exists, scale, podCount, deleteAll, remaining, kubectl, agentSelector, DEFAULT_MODEL,
   labelsFor, selectorFor, envValue,
 } from "../k8s.js";
-import { readPodState, readPodSkill, readHistoryCommit, LIMITS, syncFiles, historyCommit } from "../pod-files.js";
+import { readPodState, readPodSkill, readHistoryCommit, LIMITS, syncFiles, historyCommit, podExec } from "../pod-files.js";
+import { applySlack, slackStatus } from "../slack.js";
 import { applyEgress, effectiveRules, readEgressEvents, proxyReady, scaleProxy, ALWAYS } from "../egress.js";
 import { createHash } from "node:crypto";
 
@@ -79,7 +80,7 @@ async function hermesTarget(params) {
 // Salvou o agente no dashboard: leva SOUL.md/HERMES.md/USER.md inicial e a rede ao pod na hora,
 // sem esperar a próxima execução. Pod parado: o adapter/plugin aplicam ao retomar ou executar.
 const applied = new Map(); // agentId -> hash dos campos já aplicados
-const APPLY_KEYS = ["soul", "workspaceRules", "userSeed", "egressMode", "egressAllow"];
+const APPLY_KEYS = ["soul", "workspaceRules", "userSeed", "egressMode", "egressAllow", "slackEnabled", "slackAllowedUsers", "slackHomeChannel"];
 async function onAgentUpdated(event) {
   const agentId = str(event.entityId), companyId = str(event.companyId);
   if (!agentId || !companyId) return;
@@ -95,8 +96,9 @@ async function onAgentUpdated(event) {
   const changed = await syncFiles(name, cfg);
   if (changed.length) await historyCommit(name, "Paperclip", `Dashboard: ${changed.join(", ")} (salvo no Harness/Runtime)`).catch(() => {});
   const net = await applyEgress({ name, labels: labelsFor(agentId, companyId), selector: selectorFor(agentId), config: cfg, allowRollout: !busy });
-  if (net.applied) applied.set(agentId, sum);
-  host.logger.info(`hermes-kubernetes: salvo no dashboard aplicado em ${name}: ${changed.join(", ") || "arquivos sem mudança"}; rede ${net.mode}${net.pendingMode ? " (modo fica para a próxima execução)" : ""}`);
+  const chat = await applySlack({ name, labels: labelsFor(agentId, companyId), config: cfg, allowRollout: !busy });
+  if (net.applied && !chat.pending) applied.set(agentId, sum);
+  host.logger.info(`hermes-kubernetes: salvo no dashboard aplicado em ${name}: ${changed.join(", ") || "arquivos sem mudança"}; rede ${net.mode}${net.pendingMode ? " (modo fica para a próxima execução)" : ""}; slack ${chat.state}${chat.pending ? " (fica para a próxima execução)" : ""}`);
 }
 
 function registerData(ctx) {
@@ -112,14 +114,19 @@ function registerData(ctx) {
   ctx.data.register("hermes-egress", async (params) => {
     const { name, agent } = await hermesTarget(params);
     if (!name) throw new Error("agente não é Hermes Kubernetes");
-    const { mode, rules, invalid } = effectiveRules(agent.adapterConfig ?? {});
+    const { mode, rules, invalid, fixed } = effectiveRules(agent.adapterConfig ?? {});
     const restricted = Boolean(await envValue(name, "HTTPS_PROXY"));
     const ready = restricted && (await proxyReady(name));
     let events = [];
     if (ready) { try { events = await readEgressEvents(name, 400); } catch { /* proxy reiniciando */ } }
     return { mode, effective: restricted ? "restricted" : "open", proxyReady: ready, always: ALWAYS.length,
-      rules: rules.map((r, i) => ({ kind: r.kind, value: r.value, port: r.port, fixed: i < ALWAYS.length, note: r.note ?? "" })),
+      rules: rules.map((r, i) => ({ kind: r.kind, value: r.value, port: r.port, fixed: i < fixed, note: r.note ?? "" })),
       invalid, events };
+  });
+  ctx.data.register("hermes-slack", async (params) => {
+    const { name, agent } = await hermesTarget(params);
+    if (!name) throw new Error("agente não é Hermes Kubernetes");
+    return slackStatus(name, agent.adapterConfig ?? {}, podExec);
   });
   ctx.data.register("hermes-skill", async (params) => {
     const { name } = await hermesTarget(params);

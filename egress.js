@@ -8,10 +8,17 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { kubectl, IMAGE, str, PRIVATE_V4, paperclipUrl, envValue, setEnv, unsetEnv } from "./k8s.js";
+import { applyObjects } from "./k8s.js";
 
 export const PROXY_PORT = 3128;
 export const MODES = ["open", "allowlist", "blocked"];
 export const ALWAYS = [{ kind: "exact", value: "api.anthropic.com", port: 443, note: "modelo (Anthropic)" }];
+// Conversa pelo Slack ligada: o Socket Mode e a API do Slack (slack.com, wss-primary.slack.com, files.slack.com).
+export const SLACK_RULES = [
+  { kind: "exact", value: "slack.com", port: 443, note: "Slack (conversa ligada)" },
+  { kind: "suffix", value: "slack.com", port: 443, note: "Slack (conversa ligada)" },
+];
+const slackOn = (c) => [true, "true", "on"].includes(c?.slackEnabled);
 const PROXY_PY = readFileSync(new URL("./egress-proxy.py", import.meta.url), "utf8");
 const PROXY_PYTHON = "/opt/hermes/.venv/bin/python";
 const PROXY_ENV_KEYS = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy", "NO_PROXY", "no_proxy"];
@@ -51,7 +58,8 @@ export function parseAllow(text) {
 export function effectiveRules(config) {
   const mode = egressMode(config);
   const parsed = mode === "allowlist" ? parseAllow(config?.egressAllow) : { rules: [], invalid: [] };
-  return { mode, rules: [...ALWAYS, ...parsed.rules], invalid: parsed.invalid };
+  const fixed = [...ALWAYS, ...(slackOn(config) ? SLACK_RULES : [])];
+  return { mode, rules: [...fixed, ...parsed.rules], invalid: parsed.invalid, fixed: fixed.length };
 }
 
 const allowFile = (rules) => rules.map((r) => `${r.kind} ${r.value} ${r.port}`).join("\n") + "\n";
@@ -128,7 +136,7 @@ function proxyManifests({ name, labels, selector, rules, replicas }) {
 
 // Cria/atualiza o proxy do agente e devolve o IP do Service (o pod do agente não tem DNS no modo restrito).
 export async function ensureProxy({ name, labels, selector, rules, replicas = 1 }) {
-  await kubectl(["apply", "-f", "-"], JSON.stringify(proxyManifests({ name, labels, selector, rules, replicas })));
+  await applyObjects(proxyManifests({ name, labels, selector, rules, replicas }));
   const ip = (await kubectl(["get", "service", proxyName(name), "-o", "jsonpath={.spec.clusterIP}"])).trim();
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) throw new Error(`proxy de saída sem IP (${ip})`);
   return ip;
