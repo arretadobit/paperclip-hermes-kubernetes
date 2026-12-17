@@ -174,12 +174,14 @@ your network is exposed and no public URL is needed. Each agent is its own Slack
    `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`. An "API access" binding alone does not reach the pod.
 4. In Harness/Runtime set **Conversa pelo Slack** to on, add the Slack member IDs allowed to talk to the agent
    (empty means Hermes ignores everyone) and, optionally, a channel ID for messages the agent sends on its own.
+5. Optionally list channel IDs where the agent needs no mention: there it reads and answers every message from the
+   allowed users. Elsewhere in channels it only answers when @mentioned; direct messages never need a mention.
 
 Paperclip hands secrets to the adapter only during a run, so the tokens reach the pod at the start of the next run
 (the adapter stores them in the Secret `<agent>-slack` and restarts the pod once). After that, changes to the allowed
-users, the channel or turning Slack off apply on save. When Slack is on, `slack.com` and `*.slack.com` are allowed
+users, the channels or turning Slack off apply on save. When Slack is on, `slack.com` and `*.slack.com` are allowed
 automatically in the restricted internet modes. The **Slack** section of the Hermes tab shows whether the bot is
-connected, who may talk to it, and the adapter's Slack log.
+connected, who may talk to it, where no mention is needed, and the adapter's Slack log.
 
 Slack conversations happen inside Hermes, not in Paperclip: they do not create issues and their model usage does not
 show in Paperclip's costs. Hermes' memory is shared, so what the agent learns on Slack is there in the next task.

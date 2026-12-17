@@ -29,7 +29,8 @@ Campos: model, sessionKeyStrategy, timeoutSec, instructions (prompt extra por ex
 soul (SOUL.md), workspaceRules (HERMES.md em ${WORKSPACE}), userSeed (USER.md inicial),
 reportChanges (avisar quando o Hermes mudar memória, perfil ou skills),
 egressMode (open | allowlist | blocked) e egressAllow (um host por linha) para a saída à internet,
-slackEnabled (on | off), slackAllowedUsers (Member IDs) e slackHomeChannel (canal de avisos) para conversar pelo Slack;
+slackEnabled (on | off), slackAllowedUsers (Member IDs), slackHomeChannel (canal de avisos) e slackFreeChannels
+(canais sem precisar de @menção) para conversar pelo Slack;
 os tokens SLACK_BOT_TOKEN (xoxb-) e SLACK_APP_TOKEN (xapp-) ficam em Secrets & variables do agente.
 Ao salvar o agente no dashboard, o plugin já grava SOUL.md/HERMES.md e aplica a rede no pod (se estiver rodando).
 Histórico: a cada execução o estado de SOUL.md, HERMES.md, memories/ e skills/ é versionado em git
@@ -330,6 +331,8 @@ export function getConfigSchema() {
       hint: "Member IDs separados por vírgula (Perfil no Slack → ⋮ → Copiar ID de membro, começa com U). Vazio = o agente não responde ninguém." },
     { key: "slackHomeChannel", label: "Slack: canal de avisos (opcional)", type: "text",
       hint: "ID do canal (começa com C; Detalhes do canal → rodapé) onde o agente manda avisos por conta própria (rotinas). Convide o bot para o canal." },
+    { key: "slackFreeChannels", label: "Slack: canais onde não precisa marcar o agente (opcional)", type: "text",
+      hint: "IDs de canal separados por vírgula (começam com C). Nesses canais o agente lê e responde toda mensagem de quem pode falar com ele, sem @menção; use canais só do agente. Nos outros canais continua precisando marcar. Vale ao salvar (reinicia o pod)." },
     { key: "instructions", label: "Instructions (prompt extra por execução)", type: "textarea",
       hint: "Enviado a cada execução, fora do cache do Hermes. Prefira SOUL.md/HERMES.md; use aqui só a ponte com o Paperclip." },
   ] };

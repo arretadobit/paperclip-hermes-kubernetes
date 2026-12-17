@@ -3,13 +3,15 @@
 //   slackEnabled        liga/desliga
 //   slackAllowedUsers   Member IDs que podem falar com o agente (sem isso o Hermes não responde ninguém)
 //   slackHomeChannel    canal (ID Cxxxx) para avisos que o agente manda sozinho (opcional)
+//   slackFreeChannels   canais (IDs Cxxxx) onde o agente lê tudo, sem precisar de @menção (opcional)
 // Os tokens (SLACK_BOT_TOKEN xoxb-, SLACK_APP_TOKEN xapp-) ficam em Secrets & variables do agente:
 // o Paperclip só os entrega ao adapter numa execução, que os grava no Secret <nome>-slack do k3s.
 // Usado pelo adapter (index.js, com os tokens) e pelo plugin ao salvar (sem tokens: reaproveita os do Secret).
 import { createHash } from "node:crypto";
 import { kubectl, str, unsetEnv, applyObjects } from "./k8s.js";
 
-export const SLACK_KEYS = ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_ALLOWED_USERS", "SLACK_HOME_CHANNEL"];
+export const SLACK_KEYS = ["SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "SLACK_ALLOWED_USERS", "SLACK_HOME_CHANNEL",
+  "SLACK_FREE_RESPONSE_CHANNELS"];
 const ANNOTATION = "hermes-kubernetes.arretadobit.com/slack-checksum";
 export const slackSecretName = (name) => `${name}-slack`;
 
@@ -32,6 +34,17 @@ export function parseUsers(text) {
 export function parseChannel(text) {
   const s = str(text);
   return /^[CGD][A-Z0-9]{6,}$/.test(s) ? s : "";
+}
+
+// "C012AB, C034CD" / um por linha -> "C012AB,C034CD". Ignora o que não parece ID de canal.
+export function parseChannels(text) {
+  const ids = [], invalid = [];
+  for (const raw of String(text ?? "").split(/[\s,;]+/)) {
+    const s = raw.trim();
+    if (!s) continue;
+    if (parseChannel(s)) { if (!ids.includes(s)) ids.push(s); } else invalid.push(s);
+  }
+  return { ids, invalid };
 }
 
 function tokensFrom(env) {
@@ -97,6 +110,7 @@ export async function applySlack({ name, labels, config, tokensEnv = null, allow
     SLACK_APP_TOKEN: app,
     SLACK_ALLOWED_USERS: parseUsers(config?.slackAllowedUsers).ids.join(","),
     SLACK_HOME_CHANNEL: parseChannel(config?.slackHomeChannel),
+    SLACK_FREE_RESPONSE_CHANNELS: parseChannels(config?.slackFreeChannels).ids.join(","),
   };
   const checksum = createHash("sha256").update(JSON.stringify(SLACK_KEYS.map((k) => desired[k]))).digest("hex").slice(0, 16);
   const inPod = await podChecksum(name);
@@ -129,6 +143,7 @@ export async function slackStatus(name, config, podExec) {
   const inPod = await podChecksum(name);
   const users = parseUsers(config?.slackAllowedUsers);
   const channel = parseChannel(config?.slackHomeChannel);
+  const free = parseChannels(config?.slackFreeChannels);
   let log = [];
   if (wired) {
     try {
@@ -142,6 +157,7 @@ export async function slackStatus(name, config, podExec) {
     wired, inSync: Boolean(current) && current.checksum === inPod && wired,
     users: users.ids, invalidUsers: users.invalid, homeChannel: channel,
     homeChannelInvalid: Boolean(str(config?.slackHomeChannel)) && !channel,
+    freeChannels: free.ids, invalidFreeChannels: free.invalid,
     connected: /Socket Mode connected/i.test(connected), lastStatus: connected, log,
   };
 }

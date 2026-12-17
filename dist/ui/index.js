@@ -216,7 +216,11 @@ function SlackView({ companyId, agentId }) {
       data.invalidUsers.length ? h("div", { style: { marginTop: 6 } }, h("span", { style: css.badge("bad") }, `Ignorados (não parecem Member ID): ${data.invalidUsers.join(", ")}`)) : null,
       h("div", { style: { fontWeight: 600, margin: "10px 0 6px" } }, "Canal de avisos"),
       data.homeChannel ? h("code", null, data.homeChannel)
-        : h("div", { style: css.muted }, data.homeChannelInvalid ? "ID inválido (deve começar com C)." : "Nenhum: o agente só responde quando alguém fala com ele.")) : null,
+        : h("div", { style: css.muted }, data.homeChannelInvalid ? "ID inválido (deve começar com C)." : "Nenhum: o agente só responde quando alguém fala com ele."),
+      h("div", { style: { fontWeight: 600, margin: "10px 0 6px" } }, "Canais sem precisar marcar"),
+      data.freeChannels.length ? data.freeChannels.map((c) => h("div", { key: c }, h("code", null, c)))
+        : h("div", { style: css.muted }, "Nenhum: nos canais o agente só responde quando é marcado (@). Em mensagem direta não precisa."),
+      data.invalidFreeChannels.length ? h("div", { style: { marginTop: 6 } }, h("span", { style: css.badge("bad") }, `Ignorados (não parecem ID de canal): ${data.invalidFreeChannels.join(", ")}`)) : null) : null,
     data.wired ? h("div", { style: css.card },
       h("div", { style: css.row },
         h("div", { style: { fontWeight: 600 } }, `Registro do Slack no pod (${data.log.length})`),
