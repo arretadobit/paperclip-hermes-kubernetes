@@ -160,6 +160,12 @@ for the next run.
 Saving the agent in the dashboard also writes SOUL.md and HERMES.md to the running pod right away. You don't have to
 wait for the next run.
 
+### Time zone
+
+Pick the agent's time zone in Harness/Runtime (**Fuso horário do agente**). The plugin sets `HERMES_TIMEZONE` and `TZ`
+in the pod, so the date Hermes puts in its prompt, scheduled jobs (`hermes cron`) and commands such as `date` follow
+that zone. Without a choice the pod keeps the server clock (UTC). Changing it restarts the pod.
+
 ### Talking to the agent on Slack
 
 Hermes ships a Slack adapter that uses **Socket Mode**: the pod opens an outbound WebSocket to Slack, so nothing on

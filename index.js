@@ -6,7 +6,7 @@
 import { createHermesGatewayServerAdapter } from "@paperclipai/hermes-paperclip-adapter";
 import {
   NAMESPACE, paperclipUrl, DEFAULT_MODEL, str, kubectl, resourceName, readApiServerKey, nodePort,
-  waitHealthy, exists, applyHermes, currentModel, setModel, envValue, setEnv,
+  waitHealthy, exists, applyHermes, currentModel, setModel, envValue, setEnv, applyTimezone,
   MODELS, HERMES_HOME, WORKSPACE, labelsFor, selectorFor,
 } from "./k8s.js";
 import { applyEgress } from "./egress.js";
@@ -28,6 +28,7 @@ religa ao retomar e remove ao terminar. A chave do modelo fica nas configuraçõ
 Campos: model, sessionKeyStrategy, timeoutSec, instructions (prompt extra por execução),
 soul (SOUL.md), workspaceRules (HERMES.md em ${WORKSPACE}), userSeed (USER.md inicial),
 reportChanges (avisar quando o Hermes mudar memória, perfil ou skills),
+timezone (fuso horário IANA do agente, ex.: America/Sao_Paulo),
 egressMode (open | allowlist | blocked) e egressAllow (um host por linha) para a saída à internet,
 slackEnabled (on | off), slackAllowedUsers (Member IDs), slackHomeChannel (canal de avisos) e slackFreeChannels
 (canais sem precisar de @menção) para conversar pelo Slack;
@@ -60,6 +61,7 @@ async function resolveTarget(ctx, log) {
     await setEnv(name, changes);
     await kubectl(["rollout", "status", `statefulset/${name}`, "--timeout=240s"]);
   }
+  await applyTimezone({ name, config, log });
   // Saída para a internet do jeito que está no dashboard (pode reiniciar o pod se o modo mudou).
   await applyEgress({ name, labels: labelsFor(ctx.agent.id, ctx.agent.companyId), selector: selectorFor(ctx.agent.id), config, log });
   // Conversa pelo Slack: os tokens só chegam aqui (Secrets & variables do agente, resolvidos pelo Paperclip na execução).
@@ -315,6 +317,17 @@ export function getConfigSchema() {
     { key: "reportChanges", label: "Avisar mudanças na memória e nas skills", type: "select", default: "on",
       options: [{ value: "on", label: "Sim: log da execução + comentário na tarefa" }, { value: "off", label: "Não" }],
       hint: "Compara MEMORY.md, USER.md, SOUL.md, HERMES.md e as skills antes e depois de cada execução." },
+    { key: "timezone", label: "Fuso horário do agente", type: "select",
+      options: [
+        { value: "America/Sao_Paulo", label: "Brasília — GMT-3 (America/Sao_Paulo)" },
+        { value: "America/Manaus", label: "Amazonas — GMT-4 (America/Manaus)" },
+        { value: "America/Rio_Branco", label: "Acre — GMT-5 (America/Rio_Branco)" },
+        { value: "America/Noronha", label: "Fernando de Noronha — GMT-2 (America/Noronha)" },
+        { value: "Europe/Lisbon", label: "Lisboa — GMT+0/+1 (Europe/Lisbon)" },
+        { value: "America/New_York", label: "Nova York — GMT-5/-4 (America/New_York)" },
+        { value: "UTC", label: "UTC — GMT+0" },
+      ],
+      hint: "Data e hora que o agente enxerga: a data no prompt do Hermes, os horários dos agendamentos (cron) e o comando date. Sem escolha = relógio do servidor (UTC). Trocar reinicia o pod." },
     { key: "egressMode", label: "Acesso à internet", type: "select", default: "open",
       options: [
         { value: "open", label: "Liberado: qualquer site HTTPS" },

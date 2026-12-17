@@ -253,6 +253,34 @@ export async function unsetEnv(name, keys) {
   await kubectl(["set", "env", `statefulset/${name}`, "-c", "hermes", ...keys.map((k) => `${k}-`)]);
 }
 
+// Fuso horário do agente (Hermes: data no prompt, cron e logs; TZ: comandos como `date` no terminal do agente).
+// Vazio = não mexe (o pod fica no relógio do servidor, UTC).
+export const TIMEZONE_KEYS = ["HERMES_TIMEZONE", "TZ"];
+export function parseTimezone(value) {
+  const tz = str(value);
+  if (!tz) return "";
+  try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return tz; } catch { return ""; }
+}
+
+// Leva o fuso do dashboard ao pod. allowRollout=false (agente executando): fica para depois.
+// Devolve { changed, pending, timezone }.
+export async function applyTimezone({ name, config, allowRollout = true, log = async () => {} }) {
+  const raw = str(config?.timezone);
+  const wanted = parseTimezone(raw);
+  if (raw && !wanted) {
+    await log(`[hermes-kubernetes] fuso horário inválido ignorado: ${raw}\n`);
+    return { changed: false, pending: false, timezone: "" };
+  }
+  const current = await envValue(name, "HERMES_TIMEZONE");
+  if (current === wanted) return { changed: false, pending: false, timezone: wanted };
+  if (!allowRollout) return { changed: false, pending: true, timezone: wanted };
+  await log(`[hermes-kubernetes] fuso horário: ${wanted || "servidor (UTC)"}; reiniciando o pod\n`);
+  if (wanted) await setEnv(name, TIMEZONE_KEYS.map((k) => `${k}=${wanted}`));
+  else await unsetEnv(name, TIMEZONE_KEYS);
+  await kubectl(["rollout", "status", `statefulset/${name}`, "--timeout=240s"]);
+  return { changed: true, pending: false, timezone: wanted };
+}
+
 export async function currentModel(name) { return envValue(name, "HERMES_MODEL"); }
 
 export async function setModel(name, model) { await setEnv(name, [`HERMES_MODEL=${model}`]); }
