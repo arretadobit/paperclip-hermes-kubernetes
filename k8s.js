@@ -11,6 +11,9 @@ export const KUBECTL = process.env.PAPERCLIP_HERMES_K8S_KUBECTL || "/usr/local/b
 export const IMAGE = process.env.PAPERCLIP_HERMES_K8S_IMAGE
   || "docker.io/nousresearch/hermes-agent@sha256:08cb9e4a747055943ab6e7d9c3940c1a622cd032e7bf2f0c63cf9afcb080158a";
 export const DEFAULT_MODEL = "claude-sonnet-5-5";
+// CPU reserved per agent pod. Agents sit idle waiting for messages most of the time, so the reservation is
+// nominal (the limit stays at 2 cores). Without a request Kubernetes would reserve the whole limit.
+export const CPU_REQUEST = process.env.PAPERCLIP_HERMES_K8S_CPU_REQUEST || "10m";
 // HERMES_HOME do pod (PVC) e pasta de trabalho fixa (TERMINAL_CWD): é nela que o Hermes procura o HERMES.md.
 export const HERMES_HOME = "/opt/data";
 export const WORKSPACE = `${HERMES_HOME}/workspace`;
@@ -148,7 +151,7 @@ function manifests({ name, agentId, companyId, apiServerKey, anthropicKey, model
               ],
               ports: [{ containerPort: 8642, name: "api" }],
               securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } },
-              resources: { requests: { cpu: "250m", memory: "512Mi" }, limits: { cpu: "2", memory: "2Gi" } },
+              resources: { requests: { cpu: CPU_REQUEST, memory: "512Mi" }, limits: { cpu: "2", memory: "2Gi" } },
               readinessProbe: { httpGet: { path: "/health", port: 8642 }, periodSeconds: 5, failureThreshold: 3 },
               livenessProbe: { httpGet: { path: "/health", port: 8642 }, initialDelaySeconds: 120, periodSeconds: 30 },
               volumeMounts: [{ name: "data", mountPath: "/opt/data" }, { name: "tmp", mountPath: "/tmp" }],
@@ -282,6 +285,22 @@ export async function applyTimezone({ name, config, allowRollout = true, log = a
 }
 
 export async function currentModel(name) { return envValue(name, "HERMES_MODEL"); }
+
+// Pods created by older versions reserve 250m CPU: bring them to CPU_REQUEST (one restart).
+export async function applyCpuRequest({ name, allowRollout = true, log = async () => {} }) {
+  let current = "";
+  try {
+    current = (await kubectl(["get", "statefulset", name, "-o",
+      "jsonpath={.spec.template.spec.containers[?(@.name==\"hermes\")].resources.requests.cpu}"])).trim();
+  } catch { return { changed: false, pending: false }; }
+  if (current === CPU_REQUEST) return { changed: false, pending: false };
+  if (!allowRollout) return { changed: false, pending: true };
+  await log(`[hermes-kubernetes] reserva de CPU ${current || "(nenhuma)"} -> ${CPU_REQUEST}; reiniciando o pod\n`);
+  await kubectl(["patch", "statefulset", name, "--type", "strategic", "-p",
+    JSON.stringify({ spec: { template: { spec: { containers: [{ name: "hermes", resources: { requests: { cpu: CPU_REQUEST } } }] } } } })]);
+  await kubectl(["rollout", "status", `statefulset/${name}`, "--timeout=240s"]);
+  return { changed: true, pending: false };
+}
 
 export async function setModel(name, model) { await setEnv(name, [`HERMES_MODEL=${model}`]); }
 

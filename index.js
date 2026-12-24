@@ -6,7 +6,7 @@
 import { createHermesGatewayServerAdapter } from "@paperclipai/hermes-paperclip-adapter";
 import {
   NAMESPACE, paperclipUrl, DEFAULT_MODEL, str, kubectl, resourceName, readApiServerKey, nodePort,
-  waitHealthy, exists, applyHermes, currentModel, setModel, envValue, setEnv, applyTimezone,
+  waitHealthy, exists, applyHermes, currentModel, setModel, envValue, setEnv, applyTimezone, applyCpuRequest,
   MODELS, HERMES_HOME, WORKSPACE, labelsFor, selectorFor,
 } from "./k8s.js";
 import { applyEgress } from "./egress.js";
@@ -65,6 +65,7 @@ async function resolveTarget(ctx, log) {
     await kubectl(["rollout", "status", `statefulset/${name}`, "--timeout=240s"]);
   }
   await applyTimezone({ name, config, log });
+  await applyCpuRequest({ name, log });
   // Saída para a internet do jeito que está no dashboard (pode reiniciar o pod se o modo mudou).
   await applyEgress({ name, labels: labelsFor(ctx.agent.id, ctx.agent.companyId), selector: selectorFor(ctx.agent.id), config, log });
   // Conversa pelo Slack: os tokens só chegam aqui (Secrets & variables do agente, resolvidos pelo Paperclip na execução).

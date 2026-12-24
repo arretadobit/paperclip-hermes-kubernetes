@@ -1,6 +1,6 @@
 {
   "name": "@arretadobit/paperclip-hermes-kubernetes",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Run Hermes Agent (Nous Research) in Kubernetes, one persistent pod per Paperclip agent: adapter + lifecycle plugin.",
   "type": "module",
   "license": "MIT",

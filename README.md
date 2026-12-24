@@ -116,6 +116,7 @@ via trusted publishing (OIDC, no token) with provenance.
 | Agent (dashboard) | MCP servers (`mcpServers`) | none |
 | ConfigMap `hermes-kubernetes-config` | `paperclipUrl` (required) | |
 | Env (Paperclip server) | `PAPERCLIP_HERMES_K8S_NAMESPACE`, `PAPERCLIP_HERMES_K8S_KUBECONFIG`, `PAPERCLIP_HERMES_K8S_KUBECTL`, `PAPERCLIP_HERMES_K8S_IMAGE` | `hermes-kubernetes`, `~/.paperclip/hermes-kubernetes/kubeconfig`, `/usr/local/bin/kubectl`, pinned digest |
+| Env (Paperclip server) | `PAPERCLIP_HERMES_K8S_CPU_REQUEST`: CPU reserved per agent pod (the limit stays at 2 cores); older pods are updated on their next run | `10m` |
 
 Plugin workers do not inherit the server environment, which is why `paperclipUrl` lives in a ConfigMap.
 
