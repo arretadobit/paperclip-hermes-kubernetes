@@ -1,6 +1,6 @@
 {
   "name": "@arretadobit/paperclip-hermes-kubernetes",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Run Hermes Agent (Nous Research) in Kubernetes, one persistent pod per Paperclip agent: adapter + lifecycle plugin.",
   "type": "module",
   "license": "MIT",
@@ -37,7 +37,8 @@
     "LICENSE",
     "egress.js",
     "slack.js",
-    "egress-proxy.py"
+    "egress-proxy.py",
+    "mcp.js"
   ],
   "engines": {
     "node": ">=20"

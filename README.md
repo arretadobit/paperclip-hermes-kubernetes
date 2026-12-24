@@ -113,6 +113,7 @@ via trusted publishing (OIDC, no token) with provenance.
 | Plugin (dashboard) | Keep disk on terminate | off |
 | Agent (dashboard) | Model, session key strategy, timeout, extra instructions | |
 | Agent (dashboard) | SOUL.md, HERMES.md, initial USER.md, report changes | empty, empty, empty, on |
+| Agent (dashboard) | MCP servers (`mcpServers`) | none |
 | ConfigMap `hermes-kubernetes-config` | `paperclipUrl` (required) | |
 | Env (Paperclip server) | `PAPERCLIP_HERMES_K8S_NAMESPACE`, `PAPERCLIP_HERMES_K8S_KUBECONFIG`, `PAPERCLIP_HERMES_K8S_KUBECTL`, `PAPERCLIP_HERMES_K8S_IMAGE` | `hermes-kubernetes`, `~/.paperclip/hermes-kubernetes/kubeconfig`, `/usr/local/bin/kubectl`, pinned digest |
 
@@ -192,9 +193,30 @@ connected, who may talk to it, where no mention is needed, and the adapter's Sla
 Slack conversations happen inside Hermes, not in Paperclip: they do not create issues and their model usage does not
 show in Paperclip's costs. Hermes' memory is shared, so what the agent learns on Slack is there in the next task.
 
+### MCP servers
+
+List HTTP MCP servers in Harness/Runtime (**Servidores MCP**), one per line:
+
+```
+<name> <url> [TOKEN_VARIABLE] [include=tool1,tool2 | exclude=tool1,tool2]
+wiki https://wiki.example.com/_mcp WIKI_API_TOKEN include=search,get_page
+```
+
+- `TOKEN_VARIABLE` is the name of an environment variable bound in the agent's Secrets & variables. Its value is sent
+  as `Authorization: Bearer <value>`. Like the Slack tokens, it reaches the pod at the start of the next run; later
+  saves reuse the stored value.
+- `include` / `exclude` limit which of the server's tools the agent gets (Hermes tool filter). Prefer `include`, so
+  tools the server adds later stay off until you list them.
+- The servers are written to Hermes' **managed scope**: a read-only Secret volume (`<agent>-mcp`) mounted at
+  `/etc/hermes-managed` and pointed to by `HERMES_MANAGED_DIR`. Hermes merges it over `config.yaml` and refuses to
+  change managed keys, so the agent cannot add, redirect or widen these servers by itself.
+- In the restricted internet modes each server's host is allowed automatically.
+- The token is readable inside the pod (the agent has a shell), so give each agent a token with only the permissions
+  it needs, read-only where possible. Removing all lines removes the volume, the variable and the Secret.
+
 ### Secrets
 
-Secrets the plugin writes (`<agent>`, `<agent>-slack`) are applied with server-side apply and base64 `data`. A
+Secrets the plugin writes (`<agent>`, `<agent>-slack`, `<agent>-mcp`) are applied with server-side apply and base64 `data`. A
 client-side `kubectl apply` would keep a full copy of the object, values included, in the
 `kubectl.kubernetes.io/last-applied-configuration` annotation, visible in `kubectl describe`. The plugin also removes
 that annotation from Secrets written by earlier versions when it updates them. To clean all of them at once:
@@ -227,6 +249,7 @@ the plugin settings. Turn it on for agents whose memory matters.
 - `dist/ui/index.js`: the Hermes tab (plain ESM, no build step).
 - `egress.js`, `egress-proxy.py`: per-agent egress proxy and network policies.
 - `slack.js`: Slack connection (tokens Secret, environment, status).
+- `mcp.js`: MCP servers in Hermes' managed scope (Secret volume, tokens, tool filters).
 - `pod-files.js`: reads the pod's Hermes files, skills and history; writes the history.
 - `k8s.js`: shared Kubernetes code (manifests, kubectl wrapper).
 - `k8s/base.yaml`: namespace, ServiceAccount, Role/RoleBinding, ConfigMap.

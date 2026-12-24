@@ -11,6 +11,7 @@ import {
 } from "./k8s.js";
 import { applyEgress } from "./egress.js";
 import { applySlack } from "./slack.js";
+import { applyMcp } from "./mcp.js";
 import {
   FILES, SKILLS_DIR, ENTRY_DELIMITER, podExec, historyCommit, listPodSkills, syncFiles,
 } from "./pod-files.js";
@@ -33,6 +34,8 @@ egressMode (open | allowlist | blocked) e egressAllow (um host por linha) para a
 slackEnabled (on | off), slackAllowedUsers (Member IDs), slackHomeChannel (canal de avisos) e slackFreeChannels
 (canais sem precisar de @menção) para conversar pelo Slack;
 os tokens SLACK_BOT_TOKEN (xoxb-) e SLACK_APP_TOKEN (xapp-) ficam em Secrets & variables do agente.
+mcpServers: servidores MCP (HTTP), um por linha: <nome> <url> [VARIAVEL_DO_TOKEN] [include=a,b | exclude=a,b];
+ficam na camada gerenciada do Hermes (o agente não consegue mudar) e o token vai como Authorization: Bearer.
 Ao salvar o agente no dashboard, o plugin já grava SOUL.md/HERMES.md e aplica a rede no pod (se estiver rodando).
 Histórico: a cada execução o estado de SOUL.md, HERMES.md, memories/ e skills/ é versionado em git
 dentro do pod (${HERMES_HOME}/.paperclip-history) e aparece na aba "Hermes" do agente.`;
@@ -67,6 +70,8 @@ async function resolveTarget(ctx, log) {
   // Conversa pelo Slack: os tokens só chegam aqui (Secrets & variables do agente, resolvidos pelo Paperclip na execução).
   const chat = await applySlack({ name, labels: labelsFor(ctx.agent.id, ctx.agent.companyId), config, tokensEnv: config.env, log });
   if (chat.state === "missing-tokens") await log("[hermes-kubernetes] Slack ligado, mas faltam SLACK_BOT_TOKEN/SLACK_APP_TOKEN em Secrets & variables do agente\n");
+  // Servidores MCP: o token (variável indicada em cada linha) também só chega aqui, na execução.
+  await applyMcp({ name, labels: labelsFor(ctx.agent.id, ctx.agent.companyId), config, tokensEnv: config.env, log });
   const port = await nodePort(name);
   const apiKey = await readApiServerKey(name);
   if (!port || !apiKey) throw new Error(`Hermes Kubernetes: Service/Secret do pod ${name} ausente.`);
@@ -346,6 +351,8 @@ export function getConfigSchema() {
       hint: "ID do canal (começa com C; Detalhes do canal → rodapé) onde o agente manda avisos por conta própria (rotinas). Convide o bot para o canal." },
     { key: "slackFreeChannels", label: "Slack: canais onde não precisa marcar o agente (opcional)", type: "text",
       hint: "IDs de canal separados por vírgula (começam com C). Nesses canais o agente lê e responde toda mensagem de quem pode falar com ele, sem @menção; use canais só do agente. Nos outros canais continua precisando marcar. Vale ao salvar (reinicia o pod)." },
+    { key: "mcpServers", label: "Servidores MCP (opcional)", type: "textarea",
+      hint: "Um por linha: nome url [VARIAVEL_DO_TOKEN] [include=ferramenta1,ferramenta2 | exclude=...]. Ex.: wiki https://wiki.exemplo.com/_mcp WIKI_API_TOKEN include=search,get_page. A variável fica em Secrets & variables do agente e vai como Authorization: Bearer. O agente não consegue alterar estes servidores. O host é liberado na Rede automaticamente. Vale na próxima execução (reinicia o pod)." },
     { key: "instructions", label: "Instructions (prompt extra por execução)", type: "textarea",
       hint: "Enviado a cada execução, fora do cache do Hermes. Prefira SOUL.md/HERMES.md; use aqui só a ponte com o Paperclip." },
   ] };

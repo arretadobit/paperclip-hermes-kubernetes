@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { kubectl, IMAGE, str, PRIVATE_V4, paperclipUrl, envValue, setEnv, unsetEnv } from "./k8s.js";
 import { applyObjects } from "./k8s.js";
+import { parseMcp } from "./mcp.js";
 
 export const PROXY_PORT = 3128;
 export const MODES = ["open", "allowlist", "blocked"];
@@ -58,7 +59,10 @@ export function parseAllow(text) {
 export function effectiveRules(config) {
   const mode = egressMode(config);
   const parsed = mode === "allowlist" ? parseAllow(config?.egressAllow) : { rules: [], invalid: [] };
-  const fixed = [...ALWAYS, ...(slackOn(config) ? SLACK_RULES : [])];
+  const mcp = parseMcp(config?.mcpServers).servers.map((s) => (validIp(s.host)
+    ? { kind: "cidr", value: `${s.host}/32`, port: s.port, note: `MCP ${s.name}` }
+    : { kind: "exact", value: s.host, port: s.port, note: `MCP ${s.name}` }));
+  const fixed = [...ALWAYS, ...(slackOn(config) ? SLACK_RULES : []), ...mcp];
   return { mode, rules: [...fixed, ...parsed.rules], invalid: parsed.invalid, fixed: fixed.length };
 }
 
