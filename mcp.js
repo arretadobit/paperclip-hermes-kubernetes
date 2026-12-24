@@ -19,6 +19,23 @@ const NAME = /^[a-z][a-z0-9_-]{0,31}$/;
 const VAR = /^[A-Z_][A-Z0-9_]{0,63}$/;
 const TOOL = /^[A-Za-z0-9_.*-]{1,80}$/;
 
+// Speech-to-text server from the dashboard: "<url> <model> [language]" -> { url, host, port, model, language }.
+// An OpenAI-compatible transcription API (e.g. Speaches) that Hermes calls for voice messages.
+// null = not set; { invalid } = the text could not be read.
+const MODEL = /^[A-Za-z0-9_.\/:-]{1,120}$/;
+const LANG = /^[a-z]{2,3}$/;
+export function parseStt(text) {
+  const raw = String(text ?? "").replace(/#.*/, "").trim();
+  if (!raw) return null;
+  const [url, model, language, ...rest] = raw.split(/\s+/);
+  let u = null;
+  try { u = new URL(url); } catch { /* invalid below */ }
+  const okUrl = u && (u.protocol === "https:" || u.protocol === "http:") && !u.username && !u.password;
+  if (!okUrl || !MODEL.test(model ?? "") || (language && !LANG.test(language)) || rest.length) return { invalid: raw };
+  return { url: u.href.replace(/\/$/, ""), host: u.hostname.toLowerCase(),
+    port: Number(u.port || (u.protocol === "https:" ? 443 : 80)), model, language: language ?? "" };
+}
+
 // Text from the dashboard -> [{ name, url, host, port, tokenVar, filter }], plus the lines that were ignored.
 export function parseMcp(text) {
   const servers = [], invalid = [];
@@ -85,13 +102,15 @@ function patchSet(name, body) {
 export async function applyMcp({ name, labels, config, tokensEnv = null, allowRollout = true, log = async () => {} }) {
   const { servers, invalid } = parseMcp(config?.mcpServers);
   if (invalid.length) await log(`[hermes-kubernetes] MCP: linhas ignoradas (formato inválido): ${invalid.length}\n`);
+  let stt = parseStt(config?.sttServer);
+  if (stt?.invalid) { await log("[hermes-kubernetes] Transcrição: formato inválido (use: url modelo [idioma]); fica de fora\n"); stt = null; }
   const current = await readSecret(name);
   const wired = await wiredIn(name);
 
-  if (!servers.length) {
+  if (!servers.length && !stt) {
     if (!current && !wired) return { state: "off", servers: [], missing: [], changed: false, pending: false };
     if (!allowRollout) return { state: "off", servers: [], missing: [], changed: false, pending: true };
-    await log("[hermes-kubernetes] MCP: nenhum servidor configurado; removendo; reiniciando o pod\n");
+    await log("[hermes-kubernetes] MCP: nenhum servidor nem transcrição configurados; removendo; reiniciando o pod\n");
     if (wired) {
       await patchSet(name, { spec: { template: { spec: {
         volumes: [{ name: VOLUME, $patch: "delete" }],
@@ -118,6 +137,12 @@ export async function applyMcp({ name, labels, config, tokensEnv = null, allowRo
     if (s.filter) entry.tools = s.filter;
     doc.mcp_servers[s.name] = entry;
   }
+  // Voice messages: Hermes' OpenAI provider pointed at this server. The key is a placeholder (the server
+  // is reached inside the cluster); being managed, the agent cannot switch to another provider.
+  if (stt) {
+    doc.stt = { enabled: true, provider: "openai", openai: { base_url: stt.url, api_key: "local", model: stt.model } };
+    if (stt.language) doc.stt.language = stt.language;
+  }
   for (const m of missing) {
     await log(`[hermes-kubernetes] MCP: servidor ${m} sem token (${servers.find((s) => s.name === m).tokenVar} em Secrets & variables do agente); fica de fora\n`);
   }
@@ -125,7 +150,7 @@ export async function applyMcp({ name, labels, config, tokensEnv = null, allowRo
   const body = JSON.stringify(doc, null, 2);
   const checksum = createHash("sha256").update(body).digest("hex").slice(0, 16);
   const inPod = await podChecksum(name);
-  const names = Object.keys(doc.mcp_servers);
+  const names = [...Object.keys(doc.mcp_servers), ...(stt ? ["transcrição"] : [])];
   if (current?.checksum === checksum && wired && inPod === checksum) return { state: "on", servers: names, missing, changed: false, pending: false };
 
   if (current?.checksum !== checksum) {

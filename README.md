@@ -219,6 +219,23 @@ wiki https://wiki.example.com/_mcp WIKI_API_TOKEN include=search,get_page
 - The token is readable inside the pod (the agent has a shell), so give each agent a token with only the permissions
   it needs, read-only where possible. Removing all lines removes the volume, the variable and the Secret.
 
+### Voice messages (speech-to-text)
+
+Set **Transcrição de áudio** in Harness/Runtime to an OpenAI-compatible transcription server, such as
+[Speaches](https://github.com/speaches-ai/speaches) running in the same cluster:
+
+```
+<url> <model> [language]
+http://speaches.stt.svc:8000/v1 Systran/faster-whisper-small pt
+```
+
+- Voice messages the agent receives (for example Slack audio clips) are sent only to that server. It goes into the
+  managed scope (see MCP servers), so the agent cannot switch to a cloud provider by itself.
+- The pod must be able to reach the server: in the cluster, add a NetworkPolicy that allows egress from the Hermes
+  pods to it. For now this works in the open internet mode only: in the restricted modes the egress proxy accepts
+  HTTPS only, so a plain-HTTP server inside the cluster is not reachable.
+- Applied on the next run (restarts the pod). Leaving it empty removes it.
+
 ### Secrets
 
 Secrets the plugin writes (`<agent>`, `<agent>-slack`, `<agent>-mcp`) are applied with server-side apply and base64 `data`. A

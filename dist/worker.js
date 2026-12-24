@@ -81,7 +81,7 @@ async function hermesTarget(params) {
 // Salvou o agente no dashboard: leva SOUL.md/HERMES.md/USER.md inicial e a rede ao pod na hora,
 // sem esperar a próxima execução. Pod parado: o adapter/plugin aplicam ao retomar ou executar.
 const applied = new Map(); // agentId -> hash dos campos já aplicados
-const APPLY_KEYS = ["soul", "workspaceRules", "userSeed", "egressMode", "egressAllow", "slackEnabled", "slackAllowedUsers", "slackHomeChannel", "slackFreeChannels", "timezone", "mcpServers", "podEnv"];
+const APPLY_KEYS = ["soul", "workspaceRules", "userSeed", "egressMode", "egressAllow", "slackEnabled", "slackAllowedUsers", "slackHomeChannel", "slackFreeChannels", "timezone", "mcpServers", "sttServer", "podEnv"];
 async function onAgentUpdated(event) {
   const agentId = str(event.entityId), companyId = str(event.companyId);
   if (!agentId || !companyId) return;
