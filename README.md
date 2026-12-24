@@ -194,6 +194,10 @@ connected, who may talk to it, where no mention is needed, and the adapter's Sla
 Slack conversations happen inside Hermes, not in Paperclip: they do not create issues and their model usage does not
 show in Paperclip's costs. Hermes' memory is shared, so what the agent learns on Slack is there in the next task.
 
+### Pod environment variables
+
+`podEnv` (Harness/Runtime) lists names of the agent's Secrets & variables that stay available inside the pod all the time, not only during Paperclip runs. Use it when the agent needs a credential while chatting on Slack, for example a scoped Paperclip agent key (`PAPERCLIP_API_KEY`) and the Paperclip URL (`PAPERCLIP_API_URL`). Values reach the adapter on the next run, are stored in the Secret `<agent>-env` and loaded with `envFrom`; the pod restarts when they change. Names used by the adapter itself (Slack, Hermes, API server, model keys, proxy, time zone) are refused.
+
 ### MCP servers
 
 List HTTP MCP servers in Harness/Runtime (**Servidores MCP**), one per line:
@@ -208,7 +212,7 @@ wiki https://wiki.example.com/_mcp WIKI_API_TOKEN include=search,get_page
   saves reuse the stored value.
 - `include` / `exclude` limit which of the server's tools the agent gets (Hermes tool filter). Prefer `include`, so
   tools the server adds later stay off until you list them.
-- The servers are written to Hermes' **managed scope**: a read-only Secret volume (`<agent>-mcp`) mounted at
+- The servers are written to Hermes' **managed scope**: a read-only Secret volume (`<agent>-mcp`, `<agent>-env`) mounted at
   `/etc/hermes-managed` and pointed to by `HERMES_MANAGED_DIR`. Hermes merges it over `config.yaml` and refuses to
   change managed keys, so the agent cannot add, redirect or widen these servers by itself.
 - In the restricted internet modes each server's host is allowed automatically.
@@ -250,7 +254,7 @@ the plugin settings. Turn it on for agents whose memory matters.
 - `dist/ui/index.js`: the Hermes tab (plain ESM, no build step).
 - `egress.js`, `egress-proxy.py`: per-agent egress proxy and network policies.
 - `slack.js`: Slack connection (tokens Secret, environment, status).
-- `mcp.js`: MCP servers in Hermes' managed scope (Secret volume, tokens, tool filters).
+- `mcp.js, podenv.js`: MCP servers in Hermes' managed scope (Secret volume, tokens, tool filters).
 - `pod-files.js`: reads the pod's Hermes files, skills and history; writes the history.
 - `k8s.js`: shared Kubernetes code (manifests, kubectl wrapper).
 - `k8s/base.yaml`: namespace, ServiceAccount, Role/RoleBinding, ConfigMap.
