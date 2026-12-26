@@ -36,6 +36,19 @@ export function parseStt(text) {
     port: Number(u.port || (u.protocol === "https:" ? 443 : 80)), model, language: language ?? "" };
 }
 
+// Toolsets the agent must not have, from the dashboard: names separated by commas, spaces or lines
+// (e.g. "web, search, browser, delegation"). They go into agent.disabled_toolsets in the managed scope,
+// so the agent cannot turn them back on. -> { list, invalid }.
+const TOOLSET = /^[a-z][a-z0-9_-]{0,40}$/;
+export function parseToolsets(text) {
+  const list = [], invalid = [];
+  for (const t of String(text ?? "").replace(/#.*/g, "").split(/[\s,]+/).filter(Boolean)) {
+    if (!TOOLSET.test(t)) invalid.push(t);
+    else if (!list.includes(t)) list.push(t);
+  }
+  return { list, invalid };
+}
+
 // Text from the dashboard -> [{ name, url, host, port, tokenVar, filter }], plus the lines that were ignored.
 export function parseMcp(text) {
   const servers = [], invalid = [];
@@ -104,13 +117,15 @@ export async function applyMcp({ name, labels, config, tokensEnv = null, allowRo
   if (invalid.length) await log(`[hermes-kubernetes] MCP: linhas ignoradas (formato inválido): ${invalid.length}\n`);
   let stt = parseStt(config?.sttServer);
   if (stt?.invalid) { await log("[hermes-kubernetes] Transcrição: formato inválido (use: url modelo [idioma]); fica de fora\n"); stt = null; }
+  const toolsets = parseToolsets(config?.disabledToolsets);
+  if (toolsets.invalid.length) await log(`[hermes-kubernetes] Ferramentas desligadas: nomes ignorados (formato inválido): ${toolsets.invalid.join(", ")}\n`);
   const current = await readSecret(name);
   const wired = await wiredIn(name);
 
-  if (!servers.length && !stt) {
+  if (!servers.length && !stt && !toolsets.list.length) {
     if (!current && !wired) return { state: "off", servers: [], missing: [], changed: false, pending: false };
     if (!allowRollout) return { state: "off", servers: [], missing: [], changed: false, pending: true };
-    await log("[hermes-kubernetes] MCP: nenhum servidor nem transcrição configurados; removendo; reiniciando o pod\n");
+    await log("[hermes-kubernetes] MCP: nenhum servidor, transcrição ou ferramenta desligada; removendo; reiniciando o pod\n");
     if (wired) {
       await patchSet(name, { spec: { template: { spec: {
         volumes: [{ name: VOLUME, $patch: "delete" }],
@@ -143,6 +158,8 @@ export async function applyMcp({ name, labels, config, tokensEnv = null, allowRo
     doc.stt = { enabled: true, provider: "openai", openai: { base_url: stt.url, api_key: "local", model: stt.model } };
     if (stt.language) doc.stt.language = stt.language;
   }
+  // Toolsets switched off for this agent (web search, browser, subagents...): managed, so pinned.
+  if (toolsets.list.length) doc.agent = { disabled_toolsets: toolsets.list };
   for (const m of missing) {
     await log(`[hermes-kubernetes] MCP: servidor ${m} sem token (${servers.find((s) => s.name === m).tokenVar} em Secrets & variables do agente); fica de fora\n`);
   }
@@ -150,7 +167,8 @@ export async function applyMcp({ name, labels, config, tokensEnv = null, allowRo
   const body = JSON.stringify(doc, null, 2);
   const checksum = createHash("sha256").update(body).digest("hex").slice(0, 16);
   const inPod = await podChecksum(name);
-  const names = [...Object.keys(doc.mcp_servers), ...(stt ? ["transcrição"] : [])];
+  const names = [...Object.keys(doc.mcp_servers), ...(stt ? ["transcrição"] : []),
+    ...(toolsets.list.length ? [`ferramentas desligadas (${toolsets.list.join(", ")})`] : [])];
   if (current?.checksum === checksum && wired && inPod === checksum) return { state: "on", servers: names, missing, changed: false, pending: false };
 
   if (current?.checksum !== checksum) {

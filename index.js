@@ -39,6 +39,8 @@ mcpServers: servidores MCP (HTTP), um por linha: <nome> <url> [VARIAVEL_DO_TOKEN
 ficam na camada gerenciada do Hermes (o agente não consegue mudar) e o token vai como Authorization: Bearer.
 sttServer: servidor de transcrição de áudio compatível com a API da OpenAI: <url> <modelo> [idioma];
 também vai para a camada gerenciada (o agente não troca de provedor).
+disabledToolsets: conjuntos de ferramentas do Hermes que o agente não tem (ex.: web, search, browser, delegation);
+camada gerenciada (o agente não religa).
 Ao salvar o agente no dashboard, o plugin já grava SOUL.md/HERMES.md e aplica a rede no pod (se estiver rodando).
 Histórico: a cada execução o estado de SOUL.md, HERMES.md, memories/ e skills/ é versionado em git
 dentro do pod (${HERMES_HOME}/.paperclip-history) e aparece na aba "Hermes" do agente.`;
@@ -361,6 +363,8 @@ export function getConfigSchema() {
       hint: "Um por linha: nome url [VARIAVEL_DO_TOKEN] [include=ferramenta1,ferramenta2 | exclude=...]. Ex.: wiki https://wiki.exemplo.com/_mcp WIKI_API_TOKEN include=search,get_page. A variável fica em Secrets & variables do agente e vai como Authorization: Bearer. O agente não consegue alterar estes servidores. O host é liberado na Rede automaticamente. Vale na próxima execução (reinicia o pod)." },
     { key: "sttServer", label: "Transcrição de áudio (opcional)", type: "text",
       hint: "Servidor de transcrição compatível com a API da OpenAI (ex.: Speaches no próprio cluster): url modelo [idioma]. Ex.: http://speaches.stt.svc:8000/v1 Systran/faster-whisper-small pt. Mensagens de voz do Slack passam a ser transcritas só por ele; o agente não consegue trocar. Libere o acesso do pod a esse endereço (NetworkPolicy); por enquanto só funciona com a Rede aberta. Vale na próxima execução (reinicia o pod)." },
+    { key: "disabledToolsets", label: "Ferramentas desligadas (opcional)", type: "text",
+      hint: "Conjuntos de ferramentas do Hermes que este agente não tem, separados por vírgula. Ex.: web, search, x_search, browser, delegation (sem busca na web, sem navegador, sem subagentes). Ficam na camada gerenciada: o agente não consegue religar. Vale na próxima execução (reinicia o pod)." },
     { key: "podEnv", label: "Variáveis no pod (opcional)", type: "text",
       hint: "Nomes de variáveis de Secrets & variables do agente que ficam disponíveis no pod o tempo todo (também fora das execuções, ex.: no Slack), separados por vírgula. Ex.: PAPERCLIP_API_KEY, PAPERCLIP_API_URL. Nomes do Slack, do Hermes e de proxy são recusados. Vale na próxima execução (reinicia o pod)." },
     { key: "instructions", label: "Instructions (prompt extra por execução)", type: "textarea",

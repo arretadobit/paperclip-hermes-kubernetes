@@ -236,6 +236,20 @@ http://speaches.stt.svc:8000/v1 Systran/faster-whisper-small pt
   HTTPS only, so a plain-HTTP server inside the cluster is not reachable.
 - Applied on the next run (restarts the pod). Leaving it empty removes it.
 
+### Switching tools off
+
+Set **Ferramentas desligadas** in Harness/Runtime to the Hermes toolsets the agent must not have, separated by commas:
+
+```
+web, search, x_search, browser, delegation
+```
+
+- They go into `agent.disabled_toolsets` in the managed scope (see MCP servers), so the agent cannot turn them back
+  on by itself. Useful to keep an agent from searching the web, driving a browser or starting subagents, and to
+  route that work to another agent instead.
+- Unknown names are ignored by Hermes; names with invalid characters are dropped and logged.
+- Applied on the next run (restarts the pod). Leaving it empty removes it.
+
 ### Secrets
 
 Secrets the plugin writes (`<agent>`, `<agent>-slack`, `<agent>-mcp`) are applied with server-side apply and base64 `data`. A
